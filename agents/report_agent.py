@@ -4,9 +4,45 @@ Report Agent - Generates AI-powered analytical reports
 from typing import Dict, Any
 from agents.ollama_client import OllamaClient
 import config
+import numbers
 import os
+import re
 from datetime import datetime
 import pandas as pd
+
+
+def _result_text(result: Any, max_rows: int = 20) -> str:
+    """The result as text for a prompt, shortened if it is long"""
+    if isinstance(result, (pd.DataFrame, pd.Series)):
+        text = result.head(max_rows).to_string()
+        if len(result) > max_rows:
+            text += f"\n(first {max_rows} of {len(result)} rows)"
+    else:
+        text = str(result)
+    return text[:3000]
+
+
+def _numbers(text: str) -> list:
+    """(value, decimals) for each number in the text"""
+    found = re.findall(r"\d[\d,]*(?:\.\d+)?", text)
+    return [(float(n.replace(",", "")), len(n.partition(".")[2])) for n in found]
+
+
+def only_known_numbers(text: str, result: Any, question: str) -> bool:
+    """True if every number in the text comes from the result or the question.
+    
+    Small models like to invent figures. Rounded values are accepted.
+    """
+    source = question
+    if isinstance(result, (pd.DataFrame, pd.Series)):
+        source += f" {len(result)} " + result.to_csv()
+    else:
+        source += " " + str(result)
+    known = [value for value, _ in _numbers(source)]
+    return all(
+        any(abs(round(k, decimals) - value) < 1e-9 for k in known)
+        for value, decimals in _numbers(text)
+    )
 
 
 class ReportAgent:
@@ -84,20 +120,27 @@ class ReportAgent:
         prompt = f"""Generate a concise executive summary (2-3 sentences) for this data analysis:
 Question: {question}
 Analysis Method: {plan.get('method', 'Unknown')}
-Confidence: {plan.get('confidence', 0.5)}
+Result:
+{_result_text(result)}
 
-Provide a brief summary of what was analyzed and the key takeaway.
+State the answer to the question. Use only the numbers in the result, without currency signs or units, and don't guess at causes.
 """
         
         try:
             summary = self.ollama_client.generate(
                 prompt=prompt,
                 model=config.REASONING_MODEL,
+                temperature=0.1,
                 max_tokens=200
-            )
-            return summary
-        except Exception as e:
-            return f"Analysis completed using {plan.get('method', 'unknown')} method to answer: {question}"
+            ).strip()
+            if summary and only_known_numbers(summary, result, question):
+                return summary
+        except Exception:
+            pass   # e.g. Ollama is not running
+        
+        return "\n".join([f"Result for: {question}"] + [
+            f"- {insight}" for insight in self._generate_key_insights(question, plan, result, error)
+        ])
     
     def _generate_key_insights(
         self,
@@ -110,62 +153,32 @@ Provide a brief summary of what was analyzed and the key takeaway.
         if error:
             return ["Analysis failed due to execution error", "No insights could be generated"]
         
-        # For DataFrame results, extract insights directly
-        if isinstance(result, pd.DataFrame):
-            insights = []
-            
-            # Check if it's a grouped/aggregated result
-            if len(result.columns) >= 2:
-                # Try to find the highest value
-                numeric_cols = result.select_dtypes(include=['number']).columns
-                if len(numeric_cols) > 0:
-                    agg_col = numeric_cols[0]
-                    cat_cols = [col for col in result.columns if col not in numeric_cols]
-                    
-                    if len(cat_cols) > 0:
-                        cat_col = cat_cols[0]
-                        max_idx = result[agg_col].idxmax()
-                        max_cat = result.loc[max_idx, cat_col]
-                        max_val = result.loc[max_idx, agg_col]
-                        
-                        insights.append(f"Highest value: {max_cat} with {max_val:.2f}")
-                        
-                        # Add total rows insight
-                        insights.append(f"Total categories analyzed: {len(result)}")
-                        
-                        # Add range insight
-                        min_val = result[agg_col].min()
-                        insights.append(f"Value range: {min_val:.2f} to {max_val:.2f}")
-                        
-                        return insights
+        # Computed from the result, not written by the model, so they are always true
+        if not isinstance(result, pd.DataFrame):
+            lines = result if isinstance(result, list) else [result]
+            return [str(line) for line in lines[:5] if line is not None] or ["The analysis returned no result"]
         
-        # Fallback to LLM-based insights
-        prompt = f"""Generate 3-5 key insights from this data analysis:
-Question: {question}
-Analysis Method: {plan.get('method', 'Unknown')}
-Visualization Type: {plan.get('visualization', 'Unknown')}
-
-Provide insights as a numbered list, focusing on actionable findings.
-"""
+        if result.empty:
+            return ["No rows match the question"]
+        if len(result) == 1:
+            return [f"{column}: {self._format(value)}" for column, value in result.iloc[0].items()][:5]
         
-        try:
-            insights_text = self.ollama_client.generate(
-                prompt=prompt,
-                model=config.REASONING_MODEL,
-                max_tokens=400
-            )
-            
-            # Parse into list
-            insights = []
-            for line in insights_text.split('\n'):
-                line = line.strip()
-                if line is not None and line != "" and (line[0].isdigit() or line.startswith('-')):
-                    insights.append(line)
-            
-            return insights if insights else ["Analysis completed successfully"]
-            
-        except Exception as e:
-            return ["Analysis completed using " + plan.get('method', 'unknown') + " method"]
+        numeric = [col for col in result.select_dtypes(include="number") if result[col].notna().any()]
+        labels = [col for col in result.columns if col not in result.select_dtypes(include="number")]
+        insights = [f"Rows in the result: {len(result)}"]
+        if numeric and labels:
+            top = result.loc[result[numeric[0]].idxmax()]
+            insights.insert(0, f"Highest {numeric[0]}: {top[labels[0]]} with {self._format(top[numeric[0]])}")
+        for col in numeric[:3]:
+            insights.append(f"{col} ranges from {self._format(result[col].min())} to {self._format(result[col].max())}")
+        return insights
+    
+    @staticmethod
+    def _format(value: Any) -> str:
+        """Whole numbers without decimals, other numbers with at most four"""
+        if isinstance(value, numbers.Real) and not isinstance(value, numbers.Integral) and pd.notna(value):
+            return f"{value:.4f}".rstrip("0").rstrip(".")
+        return str(value)
     
     def _generate_methodology(
         self,
@@ -343,7 +356,9 @@ Provide insights as a numbered list, focusing on actionable findings.
         prompt = f"""Explain this data analysis in simple terms:
 Question: {question}
 Code Type: {code_type}
-Code: {code[:500]}...
+Code: {code[:500]}
+Result:
+{_result_text(result)}
 
 Provide a clear explanation of what the analysis does and what the results mean.
 """
@@ -352,6 +367,7 @@ Provide a clear explanation of what the analysis does and what the results mean.
             explanation = self.ollama_client.generate(
                 prompt=prompt,
                 model=config.REASONING_MODEL,
+                temperature=0.1,
                 max_tokens=500
             )
             return explanation

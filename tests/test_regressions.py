@@ -317,3 +317,39 @@ def test_api_serves_addin_and_limits_origins(client):
     assert "access-control-allow-origin" not in page.headers
     local = client.get("/", headers={"Origin": "http://localhost:3000"})
     assert local.headers["access-control-allow-origin"] == "http://localhost:3000"
+
+
+@pytest.mark.parametrize("reply, kept", [
+    ("In 2024, 27 people joined.", True),
+    ("In 2024, 1,250 people joined, up 20%.", False),
+])
+def test_report_rejects_invented_numbers(monkeypatch, reply, kept):
+    from agents.report_agent import ReportAgent
+    agent = ReportAgent()
+    monkeypatch.setattr(agent.ollama_client, "generate", lambda **kwargs: reply)
+    report = agent.generate_report("How many people joined in 2024?", {}, pd.DataFrame({"total": [27]}))
+    assert (report["executive_summary"] == reply) is kept
+    assert "27" in report["executive_summary"]
+    assert report["key_insights"] == ["total: 27"]
+
+
+def test_report_accepts_rounded_and_grouped_numbers():
+    from agents.report_agent import only_known_numbers
+    result = pd.DataFrame({"City": ["Delhi", "Pune"], "Total": [2136802.0, 1645.678]})
+    assert only_known_numbers("Delhi has 2,136,802 and Pune 1,645.68.", result, "total by city")
+    assert not only_known_numbers("Delhi has 2,136,803.", result, "total by city")
+
+
+@pytest.mark.parametrize("result", [
+    pd.DataFrame(), pd.DataFrame({"a": [1, 2]}), pd.DataFrame({"a": [None, None], "b": ["x", "y"]}),
+    pd.DataFrame({"n": ["x", "y"], "v": [1.5, 2.0]}), ["0.138"], [], None,
+])
+def test_insights_for_any_result_shape(result):
+    from agents.report_agent import ReportAgent
+    assert ReportAgent()._generate_key_insights("q", {}, result, None)
+
+
+def test_cross_check_with_numeric_column_names():
+    from agents.cross_validator import CrossValidator
+    a, b = pd.DataFrame([["Delhi", 5]], columns=["City", "t"]), pd.DataFrame({0: ["x"]})
+    assert CrossValidator()._compare_results(a, b, 0.01)["match"] is False
