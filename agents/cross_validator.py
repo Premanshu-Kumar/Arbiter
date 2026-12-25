@@ -256,8 +256,8 @@ class CrossValidator:
         common_cols = set(df1.columns) & set(df2.columns)
         if not common_cols:
             # Try case-insensitive match
-            df1_lower = {c.lower(): c for c in df1.columns}
-            df2_lower = {c.lower(): c for c in df2.columns}
+            df1_lower = {str(c).lower(): c for c in df1.columns}
+            df2_lower = {str(c).lower(): c for c in df2.columns}
             common_lower = set(df1_lower) & set(df2_lower)
             if common_lower:
                 discrepancies.append("Column names differ in case only")
