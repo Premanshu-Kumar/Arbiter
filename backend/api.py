@@ -10,6 +10,7 @@ import pandas as pd
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # Add parent directory to path to import from main project
@@ -17,6 +18,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 import config
+from agents.ollama_client import OllamaClient
 from agents.profiler import DataProfiler
 from question_parser import build_sql, has_phrase, parse_question, split_columns
 from sandbox.executor import SafeExecutor
@@ -87,10 +89,20 @@ def upload_file(file: UploadFile = File(...)):
     with open(file_path, "wb") as buffer:
         buffer.write(content)
     
+    return open_file(file_path)
+
+@app.post("/api/sample")
+def open_sample():
+    """Open the sample dataset that comes with the project"""
+    return open_file(os.path.join(PROJECT_ROOT, "data", "sample.csv"))
+
+def open_file(file_path: str) -> dict:
+    """Profile a data file and make it the one that questions are about"""
     try:
         df = DataProfiler().load_data(file_path)
     except Exception as e:
-        return {"success": False, "error": f"Failed to read file: {str(e)}"}
+        print(f"Could not read {file_path}: {e}")
+        return {"success": False, "error": "This file could not be read. Check that it opens in Excel, then try again."}
     
     profile = {
         "rows": len(df),
@@ -101,7 +113,7 @@ def upload_file(file: UploadFile = File(...)):
     }
     save_data({"file_path": file_path, "profile": profile})
     
-    return {"success": True, "filename": filename, "profile": profile}
+    return {"success": True, "filename": os.path.basename(file_path), "profile": profile}
 
 HELP = """You can ask me about:
 - Row/column counts
@@ -205,6 +217,58 @@ def chat(request: ChatRequest):
         response = answer_question(request.question, data["df"], data["profile"])
     return {"success": True, "question": request.question, "response": response}
 
+def run_workflow(question: str, df: pd.DataFrame) -> dict:
+    """Answer a question with the full multi-agent workflow"""
+    from graph import AnalystWorkflow   # slow to import, only needed here
+    profile = DataProfiler().profile_data(df)
+    workflow = AnalystWorkflow()
+    try:
+        return workflow.run(question, df, profile["schema"], profile)
+    finally:
+        workflow.close()
+
+def result_rows(result: Any) -> List[list]:
+    """The result as rows for JSON; the first row holds the column names"""
+    if isinstance(result, pd.DataFrame):
+        # to_json turns NaN into null and dates into text
+        table = json.loads(result.to_json(orient="split", date_format="iso"))
+        return [[str(c) for c in table["columns"]]] + table["data"]
+    lines = result if isinstance(result, list) else [result]
+    return [["result"]] + [[str(line)] for line in lines]
+
+MAX_ROWS_RETURNED = 1000
+
+@app.post("/api/ask")
+def ask(request: ChatRequest):
+    """Run the multi-agent workflow on the uploaded file - used by the website"""
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Type a question first")
+    df = load_data()["df"]
+    if df is None:
+        raise HTTPException(status_code=409, detail="Upload a file first")
+    
+    state = run_workflow(question, df)
+    if state.get("error"):
+        return {"success": False, "error": state["error"]}
+    
+    header, *rows = result_rows(state.get("result"))
+    chart = state.get("chart_json") if state.get("charts") else None
+    return {
+        "success": True,
+        "columns": header,
+        "rows": rows[:MAX_ROWS_RETURNED],
+        "row_count": len(rows),
+        "summary": state.get("summary", ""),
+        "insights": state.get("insights", []),
+        "chart": json.loads(chart) if chart else None,
+        "code": state.get("code", ""),
+        "code_type": state.get("code_type", ""),
+        # True or False: a second method agreed or not. None: there was no second check
+        "cross_check": state.get("cross_check_match") if state.get("cross_check_performed") else None,
+        "seconds": round(state.get("latency_ms", 0) / 1000, 1),
+    }
+
 @app.post("/analyze")
 def analyze(request: AnalyzeRequest):
     """Run the multi-agent workflow on a worksheet - used by the Excel add-in"""
@@ -220,29 +284,13 @@ def analyze(request: AnalyzeRequest):
     except ValueError as e:
         return {"success": False, "error": f"Could not read the sheet: {e}"}
     
-    from graph import AnalystWorkflow   # slow to import, only needed here
-    profile = DataProfiler().profile_data(df)
-    workflow = AnalystWorkflow()
-    try:
-        state = workflow.run(request.question, df, profile["schema"], profile)
-    finally:
-        workflow.close()
-    
+    state = run_workflow(request.question, df)
     if state.get("error"):
         return {"success": False, "error": state["error"]}
     
-    result = state.get("result")
-    if isinstance(result, pd.DataFrame):
-        # to_json turns NaN into null and dates into text
-        table = json.loads(result.to_json(orient="split", date_format="iso"))
-        results = [[str(c) for c in table["columns"]]] + table["data"]
-    else:
-        lines = result if isinstance(result, list) else [result]
-        results = [["result"]] + [[str(line)] for line in lines]
-    
     return {
         "success": True,
-        "results": results,
+        "results": result_rows(state.get("result")),
         "chart_data": state.get("charts") or None,
         "insights": state.get("insights", []),
     }
@@ -268,8 +316,15 @@ def status():
     data = load_data()
     return {
         "has_data": data["df"] is not None,
+        "filename": os.path.basename(data["file_path"]) if data["df"] is not None else None,
+        "model": config.CODER_MODEL if config.CODER_MODEL in OllamaClient().list_models() else None,
         "profile": data["profile"] if data["df"] is not None else None
     }
+
+# The website, built with "npm run build" in frontend/
+WEBSITE_DIR = os.path.join(PROJECT_ROOT, "frontend", "dist")
+if os.path.isdir(WEBSITE_DIR):
+    app.mount("/app", StaticFiles(directory=WEBSITE_DIR, html=True), name="website")
 
 if __name__ == "__main__":
     import uvicorn

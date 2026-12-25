@@ -586,6 +586,11 @@ streamlit run app.py
 
 Then upload your dataset and start asking questions.
 
+There are two other ways to use it on Windows:
+
+- **Website:** double-click `start_web.bat`. See [frontend/README.md](frontend/README.md).
+- **Inside Excel:** double-click `start_excel_addin.bat`. See [the setup guide](excel_addin_project/SETUP_GUIDE.md).
+
 Without an installed model the app falls back to rules, which cover aggregations,
 grouping, rankings, simple numeric filters and correlations.
 
@@ -2103,7 +2108,7 @@ Phase 10 will be considered complete when the system can:
 
 ## Phase 10 Roadmap
 
-* [ ] Production frontend
+* [x] Production frontend
 * [ ] FastAPI backend
 * [ ] Authentication
 * [ ] Authorization

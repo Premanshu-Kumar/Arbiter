@@ -58,6 +58,7 @@ class AnalystState(TypedDict):
     
     # Output
     charts: list[str]
+    summary: str
     chart_json: Optional[str]          # Plotly figure, serialised as JSON
     insights: list[str]
     report: str
