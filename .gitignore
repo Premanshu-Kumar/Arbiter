@@ -60,3 +60,5 @@ reports/*.xlsx
 # OS
 .DS_Store
 Thumbs.db
+
+demo/dist/

@@ -82,7 +82,7 @@ class MLAnalyticsAgent:
             }
         
         # Detect anomaly detection
-        if any(word in question_lower for word in ['anomaly', 'unusual', 'outlier', 'strange', 'abnormal']):
+        if any(word in question_lower for word in ['anomal', 'unusual', 'outlier', 'strange', 'abnormal']):
             return {
                 "task": "anomaly_detection",
                 "method": "ML",
@@ -229,7 +229,8 @@ class MLAnalyticsAgent:
             X_test_scaled = self.scaler.transform(X_test)
             
             # Train model
-            self.model = RandomForestRegressor(n_estimators=100, random_state=42)
+            self.model = RandomForestRegressor(
+                n_estimators=100, random_state=42, max_samples=self._tree_rows(X_train))
             self.model.fit(X_train_scaled, y_train)
             
             # Predictions
@@ -312,7 +313,8 @@ class MLAnalyticsAgent:
             X_test_scaled = self.scaler.transform(X_test)
             
             # Train model
-            self.model = RandomForestClassifier(n_estimators=100, random_state=42)
+            self.model = RandomForestClassifier(
+                n_estimators=100, random_state=42, max_samples=self._tree_rows(X_train))
             self.model.fit(X_train_scaled, y_train)
             
             # Predictions
@@ -364,6 +366,16 @@ class MLAnalyticsAgent:
     #  Clustering
     # ==================================================================
     
+    @staticmethod
+    def _tree_rows(X: pd.DataFrame) -> Optional[int]:
+        """Rows for each tree of a forest; None means all. Keeps large files quick."""
+        return 5000 if len(X) > 5000 else None
+    
+    @staticmethod
+    def _silhouette(X: pd.DataFrame, labels: np.ndarray) -> float:
+        """Compares every row with every other, so large files are sampled"""
+        return silhouette_score(X, labels, sample_size=min(5000, len(X)), random_state=42)
+    
     def perform_clustering(
         self,
         df: pd.DataFrame,
@@ -400,11 +412,11 @@ class MLAnalyticsAgent:
             if method == "kmeans":
                 self.model = KMeans(n_clusters=n_clusters, random_state=42)
                 labels = self.model.fit_predict(X)
-                score = silhouette_score(X, labels) if len(set(labels)) > 1 else 0
+                score = self._silhouette(X, labels) if len(set(labels)) > 1 else 0
             elif method == "dbscan":
                 self.model = DBSCAN(eps=0.5, min_samples=5)
                 labels = self.model.fit_predict(X)
-                score = silhouette_score(X, labels) if len(set(labels)) > 1 else 0
+                score = self._silhouette(X, labels) if len(set(labels)) > 1 else 0
             else:
                 raise ValueError(f"Unknown clustering method: {method}")
             

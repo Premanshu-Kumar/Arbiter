@@ -377,3 +377,10 @@ def test_website_flow(client, monkeypatch):
 
 def test_api_opens_sample(client):
     assert client.post("/api/sample").json()["profile"]["rows"] == 20
+
+
+@pytest.mark.parametrize("question", ["find anomalies", "detect anomalies in sales", "any anomaly?"])
+def test_anomaly_questions_are_recognised(question):
+    data = pd.DataFrame({"sales": range(60), "cost": range(60)})
+    result = MLAnalyticsAgent().run_auto_ml(question, data)
+    assert result["success"] and result["task"] == "anomaly_detection"

@@ -20,6 +20,7 @@ sys.path.insert(0, PROJECT_ROOT)
 import config
 from agents.ollama_client import OllamaClient
 from agents.profiler import DataProfiler
+from backend.answers import answer_from_state, profile_of, result_rows
 from question_parser import build_sql, has_phrase, parse_question, split_columns
 from sandbox.executor import SafeExecutor
 
@@ -104,13 +105,7 @@ def open_file(file_path: str) -> dict:
         print(f"Could not read {file_path}: {e}")
         return {"success": False, "error": "This file could not be read. Check that it opens in Excel, then try again."}
     
-    profile = {
-        "rows": len(df),
-        "columns": len(df.columns),
-        "column_names": [str(c) for c in df.columns],
-        "dtypes": {str(c): str(t) for c, t in df.dtypes.items()},
-        "missing_values": {str(c): int(n) for c, n in df.isnull().sum().items()}
-    }
+    profile = profile_of(df)
     save_data({"file_path": file_path, "profile": profile})
     
     return {"success": True, "filename": os.path.basename(file_path), "profile": profile}
@@ -227,17 +222,6 @@ def run_workflow(question: str, df: pd.DataFrame) -> dict:
     finally:
         workflow.close()
 
-def result_rows(result: Any) -> List[list]:
-    """The result as rows for JSON; the first row holds the column names"""
-    if isinstance(result, pd.DataFrame):
-        # to_json turns NaN into null and dates into text
-        table = json.loads(result.to_json(orient="split", date_format="iso"))
-        return [[str(c) for c in table["columns"]]] + table["data"]
-    lines = result if isinstance(result, list) else [result]
-    return [["result"]] + [[str(line)] for line in lines]
-
-MAX_ROWS_RETURNED = 1000
-
 @app.post("/api/ask")
 def ask(request: ChatRequest):
     """Run the multi-agent workflow on the uploaded file - used by the website"""
@@ -252,22 +236,7 @@ def ask(request: ChatRequest):
     if state.get("error"):
         return {"success": False, "error": state["error"]}
     
-    header, *rows = result_rows(state.get("result"))
-    chart = state.get("chart_json") if state.get("charts") else None
-    return {
-        "success": True,
-        "columns": header,
-        "rows": rows[:MAX_ROWS_RETURNED],
-        "row_count": len(rows),
-        "summary": state.get("summary", ""),
-        "insights": state.get("insights", []),
-        "chart": json.loads(chart) if chart else None,
-        "code": state.get("code", ""),
-        "code_type": state.get("code_type", ""),
-        # True or False: a second method agreed or not. None: there was no second check
-        "cross_check": state.get("cross_check_match") if state.get("cross_check_performed") else None,
-        "seconds": round(state.get("latency_ms", 0) / 1000, 1),
-    }
+    return answer_from_state(state)
 
 @app.post("/analyze")
 def analyze(request: AnalyzeRequest):

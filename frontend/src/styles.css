@@ -134,3 +134,5 @@ pre { margin: 0; padding: 1rem 1.25rem; overflow-x: auto; background: var(--mist
   aside .name { margin-bottom: 1rem; }
   .columns { margin: 1rem 0; }
 }
+
+aside a { color: var(--petrol); }

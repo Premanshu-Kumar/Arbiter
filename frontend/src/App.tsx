@@ -1,5 +1,5 @@
 import { DragEvent, FormEvent, useEffect, useRef, useState } from 'react';
-import { Answer, ask, Dataset, getStatus, openSample, uploadFile } from './api';
+import { Answer, ask, Dataset, DEMO, getStatus, openSample, uploadFile } from './api';
 import { kindOf, suggestQuestions } from './columns';
 import Ruling from './Ruling';
 
@@ -101,8 +101,10 @@ export default function App() {
         <p className="name">Arbiter</p>
         <h1>Ask your spreadsheet a question. See how it got the answer.</h1>
         <p className="intro">
-          Drop a CSV or Excel file anywhere on this page. It stays on this computer, and every answer
-          comes with the query behind it.
+          Drop a CSV or Excel file anywhere on this page.{' '}
+          {DEMO
+            ? 'It is sent to the server only to work out each answer, and is never saved. Please don\u2019t use confidential data in this demo.'
+            : 'It stays on this computer, and every answer comes with the query behind it.'}
         </p>
         <div className="actions">
           <button className="primary" disabled={opening} onClick={() => fileInput.current!.click()}>
@@ -143,7 +145,12 @@ export default function App() {
           </ul>
         </details>
         <p className="model">
-          {model
+          {DEMO ? (
+            <>
+              This demo answers with built-in rules, not an AI model, so simple questions work best. The{' '}
+              <a href="https://github.com/Premanshu-Kumar/Arbiter">full version</a> runs an AI model on your own computer.
+            </>
+          ) : model
             ? `Answers are written by ${model}, running on this computer.`
             : 'No AI model found, so answers use built-in rules. Simple questions work best.'}
         </p>
@@ -175,7 +182,7 @@ export default function App() {
                 <h2>{entry.question}</h2>
                 {entry.error
                   ? <p className="error" role="alert">{entry.error}</p>
-                  : <p className="working">Working it out. This usually takes 10 to 40 seconds. <Timer /></p>}
+                  : <p className="working">Working it out. This usually takes {DEMO ? 'a few seconds' : '10 to 40 seconds'}. <Timer /></p>}
               </article>
             )
           )}

@@ -1,0 +1,14 @@
+# Only what the public demo needs. Exact versions, so the site runs what was tested.
+pandas==3.1.1
+numpy==2.3.5
+openpyxl==3.1.5
+xlrd==2.0.2
+duckdb==1.5.5
+langgraph==1.2.12
+plotly==5.24.1
+scikit-learn==1.9.1
+scipy==1.16.3
+fastapi==0.115.6
+python-multipart==0.0.32
+python-dotenv==1.0.1
+requests==2.32.5

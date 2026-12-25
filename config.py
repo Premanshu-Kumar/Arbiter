@@ -12,8 +12,11 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(errors="replace")
 
+# Set by demo/public_app.py: no AI or other outside calls, and nothing written to disk
+PUBLIC_DEMO = os.getenv("PUBLIC_DEMO") == "1"
+
 # Jev Configuration
-JEV_API_KEY = os.getenv("JEV_API_KEY", "")
+JEV_API_KEY = "" if PUBLIC_DEMO else os.getenv("JEV_API_KEY", "")
 JEV_MODEL = os.getenv("JEV_MODEL", "jev-1")
 # Questions and column names are sent here when JEV_API_KEY is set
 JEV_BASE_URL = os.getenv("JEV_BASE_URL", "https://api.jev.ai/v1")
@@ -29,7 +32,7 @@ REASONING_MODEL = os.getenv("REASONING_MODEL", "phi3:mini")
 
 # Execution Configuration
 MAX_RETRIES = 3
-EXECUTION_TIMEOUT = 30  # seconds
+EXECUTION_TIMEOUT = 10 if PUBLIC_DEMO else 30  # seconds
 
 # File Configuration
 ALLOWED_EXTENSIONS = {'.csv', '.xlsx', '.xls'}
@@ -42,5 +45,6 @@ PROMPTS_DIR = "prompts"
 TEMPLATES_DIR = "templates"
 
 # Ensure directories exist
-os.makedirs(DATA_DIR, exist_ok=True)
-os.makedirs(REPORTS_DIR, exist_ok=True)
+if not PUBLIC_DEMO:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(REPORTS_DIR, exist_ok=True)

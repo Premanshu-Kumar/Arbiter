@@ -586,6 +586,9 @@ streamlit run app.py
 
 Then upload your dataset and start asking questions.
 
+**Try it online:** <https://arbiter-demo-beta.vercel.app> answers simple questions with built-in
+rules, without the AI model. See [demo/README.md](demo/README.md).
+
 There are two other ways to use it on Windows:
 
 - **Website:** double-click `start_web.bat`. See [frontend/README.md](frontend/README.md).

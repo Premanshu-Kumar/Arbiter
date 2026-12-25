@@ -696,6 +696,9 @@ class AnalystWorkflow:
     
     def _spreadsheet_export_node(self, state: AnalystState) -> AnalystState:
         """Spreadsheet result export node"""
+        if config.PUBLIC_DEMO:
+            return state
+        
         print("💾 Spreadsheet Export: Exporting results...")
         
         try:
@@ -1032,7 +1035,7 @@ class AnalystWorkflow:
         print(f"✅ Workflow Complete ({timer.elapsed_ms:.0f}ms)")
         
         # Phase 7: Record performance metrics
-        if record_metrics:
+        if record_metrics and not config.PUBLIC_DEMO:
             try:
                 dashboard = ModelPerformanceDashboard()
                 dashboard.record(final_state, timer.elapsed_ms)
