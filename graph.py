@@ -599,6 +599,7 @@ class AnalystWorkflow:
             if report_result.get("success") is True:
                 state["report"] = report_result["report"]
                 state["insights"] = report_result["key_insights"]
+                state["summary"] = report_result["executive_summary"]
                 print("   Report generated successfully")
             else:
                 state["report"] = f"Report generation failed: {report_result.get('error', 'Unknown')}"
@@ -1008,6 +1009,7 @@ class AnalystWorkflow:
             "chart_json": None,
             "use_healed_code": False,
             "insights": [],
+            "summary": "",
             "report": "",
             "df": df,
             # Phase 7 state

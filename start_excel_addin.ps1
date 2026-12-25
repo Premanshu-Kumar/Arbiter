@@ -3,6 +3,7 @@
 #   -NoExcel      do not open Excel
 param([switch]$Unregister, [switch]$NoExcel)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'backend\start_common.ps1')
 
 $addin = Join-Path $PSScriptRoot 'excel_addin_project'
 $manifest = Join-Path $addin 'manifest.xml'
@@ -16,34 +17,13 @@ if ($Unregister) {
     exit 0
 }
 
-if (-not (Test-Path (Join-Path $addin 'dist\bundle.js'))) {
-    Write-Host 'Building the add-in (first run only)...'
-    Push-Location $addin
-    try {
-        if (-not (Test-Path 'node_modules')) { npm.cmd ci; if ($LASTEXITCODE) { throw 'npm ci failed' } }
-        npm.cmd run build; if ($LASTEXITCODE) { throw 'The build failed' }
-    } finally { Pop-Location }
-}
+Update-Build $addin 'dist\bundle.js'
 
 if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
 New-ItemProperty -Path $key -Name $id -Value $manifest -PropertyType String -Force | Out-Null
 Write-Host 'Add-in registered in Excel.'
 
-function Test-Backend {
-    try { (Invoke-RestMethod 'http://127.0.0.1:8000/' -TimeoutSec 2).message -like 'Multi-Agent*' } catch { $false }
-}
-
-$backend = $null
-if (-not (Test-Backend)) {
-    Write-Host 'Starting the backend...'
-    $backend = Start-Process python -ArgumentList 'backend\api.py' -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru
-    $deadline = (Get-Date).AddSeconds(90)
-    while (-not (Test-Backend)) {
-        if ($backend.HasExited) { throw 'The backend stopped. Is port 8000 in use, or is a Python package missing (pip install -r requirements.txt)?' }
-        if ((Get-Date) -gt $deadline) { Stop-Process -Id $backend.Id; throw 'The backend did not start in time.' }
-        Start-Sleep -Milliseconds 500
-    }
-}
+$backend = Start-Backend
 
 if (-not $NoExcel) { Start-Process excel.exe }
 Write-Host ''

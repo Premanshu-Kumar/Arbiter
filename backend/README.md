@@ -73,6 +73,35 @@ computer. It has no authentication; set `API_HOST=0.0.0.0` only on a trusted net
 }
 ```
 
+### POST /api/ask
+**Run the multi-agent workflow on the uploaded file** (used by the website)
+
+**Request:**
+```json
+{"question": "average age by gender"}
+```
+
+**Response:** at most 1000 rows; `row_count` is the full number. `cross_check` is `true` or `false`
+when a second method agreed or disagreed, and `null` when there was no second check.
+```json
+{
+  "success": true,
+  "columns": ["Gender", "mean_Age"],
+  "rows": [["F", 30.0], ["M", 20.0]],
+  "row_count": 2,
+  "summary": "...",
+  "insights": ["..."],
+  "chart": {"data": [], "layout": {}},
+  "code": "SELECT ...",
+  "code_type": "sql",
+  "cross_check": true,
+  "seconds": 12.3
+}
+```
+
+### POST /api/sample
+**Open the sample dataset** instead of uploading a file
+
 ### POST /api/chat
 **Ask questions about uploaded data**
 
@@ -100,6 +129,8 @@ computer. It has no authentication; set `API_HOST=0.0.0.0` only on a trusted net
 ```json
 {
   "has_data": true,
+  "filename": "people.csv",
+  "model": "phi3:mini",
   "profile": {...}
 }
 ```
@@ -127,6 +158,10 @@ Data persists across server restarts.
 
 Only pages served from this computer (`localhost` or `127.0.0.1`, any port) may call the API
 from a browser. Other websites are blocked, because the API has no login.
+
+## Website
+
+The backend serves the site at `/app/` once it is built. See [frontend/README.md](../frontend/README.md).
 
 ## Excel Add-in Integration
 

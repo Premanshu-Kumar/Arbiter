@@ -353,3 +353,27 @@ def test_cross_check_with_numeric_column_names():
     from agents.cross_validator import CrossValidator
     a, b = pd.DataFrame([["Delhi", 5]], columns=["City", "t"]), pd.DataFrame({0: ["x"]})
     assert CrossValidator()._compare_results(a, b, 0.01)["match"] is False
+
+
+def test_website_flow(client, monkeypatch):
+    monkeypatch.setattr("graph.ModelPerformanceDashboard",
+                        lambda: type("D", (), {"record": lambda *a: None})())
+    assert client.post("/api/ask", json={"question": "average age"}).status_code == 409
+
+    data = "City,Age,Joined\nPune,20,2024-01-01\nDelhi,30,2024-01-02\nPune,41,2024-01-03\n"
+    assert client.post("/api/upload", files={"file": ("people.csv", data)}).json()["success"]
+    status = client.get("/api/status").json()
+    assert status["has_data"] and status["filename"] == "people.csv"
+
+    assert client.post("/api/ask", json={"question": "  "}).status_code == 400
+    answer = client.post("/api/ask", json={"question": "average age by city"}).json()
+    assert answer["success"], answer
+    assert sorted(answer["rows"]) == [["Delhi", 30.0], ["Pune", 30.5]]
+    assert answer["row_count"] == 2 and answer["chart"]["data"] and answer["code"] and answer["summary"]
+
+    single = client.post("/api/ask", json={"question": "max age"}).json()
+    assert single["rows"] == [[41]] and single["chart"] is None
+
+
+def test_api_opens_sample(client):
+    assert client.post("/api/sample").json()["profile"]["rows"] == 20
