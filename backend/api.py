@@ -9,6 +9,7 @@ from typing import Any, List, Optional
 import pandas as pd
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 # Add parent directory to path to import from main project
@@ -22,11 +23,11 @@ from sandbox.executor import SafeExecutor
 
 app = FastAPI(title="Multi-Agent Data Analyst API")
 
-# CORS middleware - allow Excel Add-in and any frontend. Credentials are not
-# used, and must not be combined with a wildcard origin.
+# CORS middleware - only pages from this computer. With a wildcard, any website
+# open in the browser could read the uploaded data.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -245,6 +246,21 @@ def analyze(request: AnalyzeRequest):
         "chart_data": state.get("charts") or None,
         "insights": state.get("insights", []),
     }
+
+ADDIN_DIR = os.path.join(PROJECT_ROOT, "excel_addin_project")
+
+@app.get("/addin/taskpane.html")
+def addin_page():
+    """The Excel add-in's task pane"""
+    # no-cache: Excel would otherwise keep showing an old build
+    return FileResponse(os.path.join(ADDIN_DIR, "taskpane.html"), headers={"Cache-Control": "no-cache"})
+
+@app.get("/addin/dist/bundle.js")
+def addin_script():
+    path = os.path.join(ADDIN_DIR, "dist", "bundle.js")
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Add-in not built. Run: npm run build")
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
 @app.get("/api/status")
 def status():

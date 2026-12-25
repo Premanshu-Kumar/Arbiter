@@ -125,17 +125,13 @@ Data persists across server restarts.
 
 ## CORS
 
-CORS is enabled for all origins to support:
-- Excel Add-in (Office.js)
-- Local development
-- Future frontend integrations
+Only pages served from this computer (`localhost` or `127.0.0.1`, any port) may call the API
+from a browser. Other websites are blocked, because the API has no login.
 
 ## Excel Add-in Integration
 
-The Excel Add-in can call:
-- `POST /api/upload` - Upload data from Excel
-- `POST /api/chat` - Ask questions about the data
-- `GET /api/status` - Check if data is available
+The backend serves the add-in's pane at `/addin/taskpane.html`, and the pane calls
+`POST /analyze`. To set it up, see [SETUP_GUIDE.md](../excel_addin_project/SETUP_GUIDE.md).
 
 ## Example Usage
 

@@ -19,7 +19,9 @@ JEV_MODEL = os.getenv("JEV_MODEL", "jev-1")
 JEV_BASE_URL = os.getenv("JEV_BASE_URL", "https://api.jev.ai/v1")
 
 # Ollama Configuration
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+# On Windows every "localhost" lookup can take 2 seconds
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").replace(
+    "://localhost", "://127.0.0.1")
 
 # Model Configuration
 CODER_MODEL = os.getenv("CODER_MODEL", "phi3:mini")
