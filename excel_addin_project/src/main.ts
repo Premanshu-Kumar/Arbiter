@@ -71,6 +71,10 @@ export async function writeResultsToExcel(results: any[][], chartName?: string):
     if (chartType && columns > 1 && results.length > 2 && results.length <= 51) {
       const chart = sheet.charts.add(chartType as any, range);
       chart.title.text = 'Analysis Results';
+      const hasNegative = results.some((row) => row.some((cell) => typeof cell === 'number' && cell < 0));
+      if (chartName === 'bar_chart' && !hasNegative) {
+        chart.axes.valueAxis.minimum = 0;   // a cut-off axis exaggerates differences
+      }
       chart.setPosition(sheet.getCell(1, columns + 1) as any);
     }
     sheet.activate();
