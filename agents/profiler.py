@@ -1,6 +1,7 @@
 """
 Data Profiler Agent - Analyzes dataset structure and statistics
 """
+import os
 import pandas as pd
 import duckdb
 from typing import Dict, Any, Optional, List
@@ -21,9 +22,10 @@ class DataProfiler:
             sheet_name: Specific sheet name for Excel files (optional)
         """
         try:
-            if file_path.endswith('.csv'):
-                df = pd.read_csv(file_path)
-            elif file_path.endswith(('.xlsx', '.xls')):
+            extension = os.path.splitext(file_path)[1].lower()
+            if extension == '.csv':
+                df = self._read_csv(file_path)
+            elif extension in ('.xlsx', '.xls'):
                 if sheet_name:
                     df = pd.read_excel(file_path, sheet_name=sheet_name)
                 else:
@@ -35,12 +37,20 @@ class DataProfiler:
         except Exception as e:
             raise Exception(f"Error loading file: {str(e)}")
     
+    @staticmethod
+    def _read_csv(file_path: str) -> pd.DataFrame:
+        """Read a CSV, falling back to the encoding Excel uses on Windows"""
+        try:
+            return pd.read_csv(file_path)
+        except UnicodeDecodeError:
+            return pd.read_csv(file_path, encoding='cp1252')
+    
     def get_excel_sheet_names(self, file_path: str) -> List[str]:
         """Get list of sheet names from Excel file"""
         try:
-            if file_path.endswith(('.xlsx', '.xls')):
-                excel_file = pd.ExcelFile(file_path)
-                return excel_file.sheet_names
+            if file_path.lower().endswith(('.xlsx', '.xls')):
+                with pd.ExcelFile(file_path) as excel_file:
+                    return excel_file.sheet_names
             else:
                 return []
         except Exception as e:
@@ -63,7 +73,7 @@ class DataProfiler:
                 'name': col,
                 'dtype': str(df[col].dtype),
                 'null_count': df[col].isnull().sum(),
-                'null_percentage': (df[col].isnull().sum() / len(df)) * 100,
+                'null_percentage': float(df[col].isnull().mean() * 100) if len(df) else 0.0,
                 'unique_count': df[col].nunique()
             }
             
@@ -95,7 +105,7 @@ class DataProfiler:
         
         for col in df.columns:
             dtype = str(df[col].dtype)
-            null_pct = (df[col].isnull().sum() / len(df)) * 100
+            null_pct = float(df[col].isnull().mean() * 100) if len(df) else 0.0
             
             # Add type indicator for easier parsing
             type_indicator = "NUMERIC" if pd.api.types.is_numeric_dtype(df[col]) else "CATEGORICAL"

@@ -6,10 +6,11 @@ Phase 7: Advanced features — Multi-file joins, Auto EDA, Dataset Versioning,
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
+import plotly.io as pio
 import os
-import json
-from io import BytesIO
+from html import escape
+
+import markdown
 
 from agents.profiler import DataProfiler
 from agents.ollama_client import OllamaClient
@@ -46,6 +47,7 @@ defaults = {
     "joined_profile": None,
     "eda_report": None,
     "last_eda_file": None,
+    "loaded_upload_id": None,
     "version_manager": DatasetVersionManager(),
     "perf_dashboard": ModelPerformanceDashboard(),
 }
@@ -68,10 +70,32 @@ st.markdown(
 st.sidebar.header("Configuration")
 
 st.sidebar.subheader("Ollama Status")
-ollama_client = OllamaClient()
-if ollama_client.check_connection():
-    st.sidebar.success("✅ Ollama Connected")
-    models = ollama_client.list_models()
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _service_status() -> dict:
+    """Service checks take seconds, so don't repeat them on every click"""
+    ollama = OllamaClient()
+    connected = ollama.check_connection()
+    return {
+        "ollama": connected,
+        "models": ollama.list_models() if connected else [],
+        "jev": JevClient().check_connection(),
+    }
+
+
+service_status = _service_status()
+if service_status["ollama"]:
+    models = service_status["models"]
+    # Ollama lists "phi3" as "phi3:latest"
+    installed = set(models) | {m.removesuffix(":latest") for m in models}
+    missing = sorted({config.CODER_MODEL, config.REASONING_MODEL} - installed)
+    if missing:
+        st.sidebar.warning("⚠️ Ollama is running, but a configured model is missing. Using rule-based answers.")
+        for model in missing:
+            st.sidebar.code(f"ollama pull {model}", language="bash")
+    else:
+        st.sidebar.success("✅ Ollama Connected")
     if models:
         st.sidebar.write(f"Models: {', '.join(models[:4])}")
 else:
@@ -79,8 +103,7 @@ else:
     st.sidebar.info("Start with: `ollama serve`")
 
 st.sidebar.subheader("Jev Status")
-jev_client = JevClient()
-if jev_client.check_connection():
+if service_status["jev"]:
     st.sidebar.success("✅ Jev Connected")
 else:
     st.sidebar.warning("⚠️ Jev fallback active")
@@ -121,19 +144,31 @@ with tab_upload:
     )
 
     if uploaded_file:
-        file_path = os.path.join(config.DATA_DIR, uploaded_file.name)
+        file_path = os.path.join(config.DATA_DIR, os.path.basename(uploaded_file.name))
         os.makedirs(config.DATA_DIR, exist_ok=True)
         with open(file_path, "wb") as f:
             f.write(uploaded_file.getbuffer())
         st.session_state.file_path = file_path
 
+        upload_id = getattr(uploaded_file, "file_id", None) or uploaded_file.name
         try:
-            profiler = DataProfiler()
-            df = profiler.load_data(file_path)
-            st.session_state.df = df
+            # Streamlit reruns this script on every click. Load a file once, so
+            # that a restored version is not replaced by the upload again.
+            is_new_upload = st.session_state.loaded_upload_id != upload_id
+            if is_new_upload:
+                profiler = DataProfiler()
+                loaded_df = profiler.load_data(file_path)
+                st.session_state.profile = profiler.profile_data(loaded_df)
+                st.session_state.df = loaded_df
+                st.session_state.loaded_upload_id = upload_id
+                # Results of the previous dataset no longer apply
+                st.session_state.joined_df = None
+                st.session_state.joined_profile = None
+                st.session_state.eda_report = None
+                st.session_state.workflow_result = None
 
-            profile = profiler.profile_data(df)
-            st.session_state.profile = profile
+            df = st.session_state.df
+            profile = st.session_state.profile
 
             st.success(f"✅ Loaded: {uploaded_file.name}")
 
@@ -161,31 +196,39 @@ with tab_upload:
             st.download_button(
                 "📊 Download Dataset (CSV)",
                 df.to_csv(index=False).encode('utf-8'),
-                file_name=f"{uploaded_file.name.replace('.xlsx', '.csv').replace('.xls', '.csv')}",
+                file_name=f"{os.path.splitext(uploaded_file.name)[0]}.csv",
                 mime="text/csv",
+                key="download_dataset",
             )
 
             # Auto-save version
             auto_save = st.checkbox("Auto-save as a dataset version", value=True)
             auto_eda = st.checkbox("Auto-run EDA on upload", value=True)
             
-            if auto_save:
+            if auto_save and is_new_upload:
                 vm: DatasetVersionManager = st.session_state.version_manager
                 dataset_name = os.path.splitext(uploaded_file.name)[0]
-                version = vm.save_version(
-                    dataset_name, df,
-                    source_file=file_path,
-                    description=f"Uploaded via UI — {uploaded_file.name}",
-                )
-                st.info(f"💾 Saved as version **{version.version_id}** for dataset `{dataset_name}`")
+                try:
+                    version, created = vm.save_if_changed(
+                        dataset_name, df,
+                        source_file=file_path,
+                        description=f"Uploaded via UI — {uploaded_file.name}",
+                    )
+                    if created:
+                        st.info(f"💾 Saved as version **{version.version_id}** for dataset `{dataset_name}`")
+                    else:
+                        st.info(f"💾 Unchanged since version **{version.version_id}** of `{dataset_name}`")
+                except Exception as e:
+                    # e.g. a column mixing text and numbers cannot be stored as Parquet
+                    st.warning(f"Could not save a version of this dataset: {e}")
             
             # Auto-run EDA
             st.markdown("---")
             st.subheader("🔍 Automatic Exploratory Data Analysis")
-            run_auto_eda = st.button("🚀 Run Auto EDA", type="primary")
+            run_auto_eda = st.button("🚀 Run Auto EDA", type="primary", key="upload_run_eda")
             
             # Trigger auto-EDA if checkbox is checked and file just uploaded
-            should_run_eda = auto_eda and uploaded_file.name != st.session_state.get("last_eda_file", "")
+            should_run_eda = auto_eda and upload_id != st.session_state.last_eda_file
             
             if should_run_eda or run_auto_eda:
                 with st.spinner("Running exploratory data analysis..."):
@@ -241,7 +284,7 @@ with tab_upload:
                             title="Correlation Matrix",
                             aspect="auto",
                         )
-                        st.plotly_chart(fig, use_container_width=True)
+                        st.plotly_chart(fig, use_container_width=True, key="chart_1")
                     
                     # Download EDA report
                     st.markdown("---")
@@ -270,16 +313,19 @@ with tab_upload:
                         st.download_button(
                             "📊 Download Dataset (CSV)",
                             df.to_csv(index=False).encode('utf-8'),
-                            file_name=f"{uploaded_file.name.replace('.xlsx', '.csv').replace('.xls', '.csv')}",
+                            file_name=f"{os.path.splitext(uploaded_file.name)[0]}.csv",
                             mime="text/csv",
+                            key="download_dataset_eda",
                         )
                     
                     # Save EDA file reference
-                    st.session_state["last_eda_file"] = uploaded_file.name
+                    st.session_state["last_eda_file"] = upload_id
 
         except Exception as e:
             st.error(f"Error: {e}")
-            st.session_state.df = None
+            if st.session_state.loaded_upload_id != upload_id:   # the file itself failed to load
+                st.session_state.df = None
+                st.session_state.profile = None
     else:
         st.info("👆 Upload a CSV or Excel file to begin.")
 
@@ -337,20 +383,18 @@ with tab_ask:
         if numeric_cols:
             st.markdown("**Quick Analysis for Numeric Columns:**")
             quick_num_cols = st.columns(min(4, len(numeric_cols)))
-            for i, col in enumerate(quick_num_cols):
-                if i < len(numeric_cols):
-                    with quick_num_cols[i]:
-                        if st.button(f"📉 {col}", use_container_width=True, key=f"quick_{col}"):
-                            st.session_state["quick_action"] = f"analyze_{col}"
+            for slot, col in zip(quick_num_cols, numeric_cols):
+                with slot:
+                    if st.button(f"📉 {col}", use_container_width=True, key=f"quick_{col}"):
+                        st.session_state["quick_action"] = f"analyze_{col}"
         
         if categorical_cols:
             st.markdown("**Quick Analysis for Categorical Columns:**")
             quick_cat_cols = st.columns(min(4, len(categorical_cols)))
-            for i, col in enumerate(quick_cat_cols):
-                if i < len(categorical_cols):
-                    with quick_cat_cols[i]:
-                        if st.button(f"📊 {col}", use_container_width=True, key=f"quick_cat_{col}"):
-                            st.session_state["quick_action"] = f"count_{col}"
+            for slot, col in zip(quick_cat_cols, categorical_cols):
+                with slot:
+                    if st.button(f"📊 {col}", use_container_width=True, key=f"quick_cat_{col}"):
+                        st.session_state["quick_action"] = f"count_{col}"
         
         st.markdown("---")
         
@@ -361,31 +405,35 @@ with tab_ask:
         if len(numeric_cols) >= 2:
             suggestions.append(f"What is the correlation between {numeric_cols[0]} and {numeric_cols[1]}?")
         if len(categorical_cols) >= 1:
-            suggestions.append(f"Count of {categorical_cols[0]} by category")
+            suggestions.append(f"Count by {categorical_cols[0]}")
         if len(numeric_cols) >= 1:
             suggestions.append(f"What is the average {numeric_cols[0]}?")
         if len(categorical_cols) >= 1 and len(numeric_cols) >= 1:
             suggestions.append(f"Average {numeric_cols[0]} by {categorical_cols[0]}")
         
+        def _use_suggestion():
+            if st.session_state["suggestion_select"]:
+                st.session_state["question_input"] = st.session_state["suggestion_select"]
+        
         if suggestions:
-            selected_suggestion = st.selectbox("Or try one of these:", [""] + suggestions)
-            if selected_suggestion:
-                st.session_state["suggested_question"] = selected_suggestion
+            st.selectbox(
+                "Or try one of these:", [""] + suggestions,
+                key="suggestion_select", on_change=_use_suggestion,
+            )
         
         st.markdown("---")
         
         # Main Question Input
         st.subheader("🤖 Ask Your Question")
         
-        # Use suggested question if selected
-        default_question = st.session_state.get("suggested_question", "")
-        if default_question:
-            st.info(f"💡 Selected: {default_question}")
+        # A question picked for rerun has to be set before the input is drawn
+        if st.session_state.get("suggested_question"):
+            st.session_state["question_input"] = st.session_state["suggested_question"]
+            st.session_state["suggested_question"] = None
         
         question = st.text_input(
             "Your question:",
             placeholder="e.g., What is the average revenue by category?",
-            value=default_question,
             key="question_input",
         )
         
@@ -427,7 +475,7 @@ with tab_ask:
                     title="Correlation Matrix",
                     aspect="auto",
                 )
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, use_container_width=True, key="chart_2")
                 st.session_state["quick_action"] = None
         
         elif st.session_state.get("quick_action") == "head":
@@ -436,7 +484,7 @@ with tab_ask:
             st.session_state["quick_action"] = None
         
         elif st.session_state.get("quick_action") and st.session_state.get("quick_action", "").startswith("analyze_"):
-            col = st.session_state["quick_action"].replace("analyze_", "")
+            col = st.session_state["quick_action"].removeprefix("analyze_")
             with st.spinner(f"Analyzing {col}..."):
                 st.subheader(f"📊 Analysis of {col}")
                 c1, c2, c3 = st.columns(3)
@@ -445,11 +493,11 @@ with tab_ask:
                 c3.metric("Min", f"{active_df[col].min():.2f}")
                 
                 fig = px.histogram(active_df, x=col, title=f"Distribution of {col}")
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, use_container_width=True, key="chart_3")
                 st.session_state["quick_action"] = None
         
-        elif st.session_state.get("quick_action", "").startswith("count_"):
-            col = st.session_state["quick_action"].replace("count_", "")
+        elif (st.session_state.get("quick_action") or "").startswith("count_"):
+            col = st.session_state["quick_action"].removeprefix("count_")
             with st.spinner(f"Counting {col}..."):
                 st.subheader(f"📊 Count of {col}")
                 value_counts = active_df[col].value_counts()
@@ -463,7 +511,7 @@ with tab_ask:
                         y=value_counts.values,
                         title=f"Distribution of {col}",
                     )
-                    st.plotly_chart(fig, use_container_width=True)
+                    st.plotly_chart(fig, use_container_width=True, key="chart_4")
                 st.session_state["quick_action"] = None
         
         # Handle regular question analysis
@@ -483,7 +531,8 @@ with tab_ask:
                     st.session_state.question_history.append({"question": question, "result": result})
                     st.session_state["suggested_question"] = None
                     workflow.close()
-                    st.success("✅ Analysis complete!")
+                    if not result.get("error"):
+                        st.success("✅ Analysis complete!")
                 except Exception as e:
                     st.error(f"❌ {e}")
                     import traceback
@@ -516,6 +565,15 @@ with tab_ask:
                 else:
                     st.write(result["result"])
 
+            if result.get("chart_json"):
+                st.plotly_chart(
+                    pio.from_json(result["chart_json"]),
+                    use_container_width=True, key="result_chart",
+                )
+
+            if result.get("error"):
+                st.error(f"The analysis did not complete: {result['error']}")
+
             if result.get("report"):
                 st.subheader("📝 Report")
                 st.markdown(result["report"])
@@ -528,7 +586,8 @@ with tab_ask:
                         mime="text/markdown",
                     )
                 with c2:
-                    html = f"<html><body>{result['report'].replace(chr(10), '<br>')}</body></html>"
+                    body = markdown.markdown(escape(result["report"], quote=False), extensions=["tables"])
+                    html = f'<html><head><meta charset="utf-8"></head><body>{body}</body></html>'
                     st.download_button(
                         "🌐 Download HTML",
                         html,
@@ -582,8 +641,8 @@ with tab_join:
 
     # Register current primary dataset automatically
     if st.session_state.df is not None and st.session_state.file_path:
-        primary_name = os.path.splitext(os.path.basename(st.session_state.file_path))[0]
-        if primary_name not in joiner.list_datasets():
+        primary_name = joiner.safe_name(os.path.splitext(os.path.basename(st.session_state.file_path))[0])
+        if joiner.datasets.get(primary_name) is not st.session_state.df:
             joiner.register_dataset(primary_name, st.session_state.df)
             st.info(f"Auto-registered primary dataset as **{primary_name}**")
 
@@ -597,11 +656,11 @@ with tab_join:
     )
 
     for f in (extra_files or []):
-        name = os.path.splitext(f.name)[0]
+        name = joiner.safe_name(os.path.splitext(f.name)[0])
         if name not in joiner.list_datasets():
             try:
                 profiler = DataProfiler()
-                tmp_path = os.path.join(config.DATA_DIR, f.name)
+                tmp_path = os.path.join(config.DATA_DIR, os.path.basename(f.name))
                 with open(tmp_path, "wb") as out:
                     out.write(f.getbuffer())
                 df_extra = profiler.load_data(tmp_path)
@@ -710,7 +769,7 @@ with tab_eda:
         dataset_label = "joined dataset" if st.session_state.joined_df is not None else "uploaded dataset"
         st.write(f"Running EDA on **{dataset_label}** ({len(active_df):,} rows × {len(active_df.columns)} columns)")
 
-        run_eda = st.button("🚀 Run Auto EDA", type="primary")
+        run_eda = st.button("🚀 Run Auto EDA", type="primary", key="tab_run_eda")
         if run_eda:
             with st.spinner("Running exploratory data analysis..."):
                 eda_agent = AutoEDAAgent()
@@ -753,7 +812,7 @@ with tab_eda:
                         labels={"outlier_pct": "Outlier %", "column": "Column"},
                         color="outlier_pct", color_continuous_scale="Reds",
                     )
-                    st.plotly_chart(fig, use_container_width=True)
+                    st.plotly_chart(fig, use_container_width=True, key="chart_5")
 
             # Categorical stats
             if r["categorical_analysis"]:
@@ -776,7 +835,7 @@ with tab_eda:
                     title="Correlation Matrix",
                     aspect="auto",
                 )
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, use_container_width=True, key="chart_6")
 
                 if corr["high_correlation_pairs"]:
                     st.subheader("High Correlation Pairs")
@@ -793,7 +852,7 @@ with tab_eda:
                     labels={"missing_pct": "Missing %", "column": "Column"},
                     color="missing_pct", color_continuous_scale="Oranges",
                 )
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, use_container_width=True, key="chart_7")
 
             # Export EDA report
             eda_agent_for_export = AutoEDAAgent()
@@ -865,6 +924,9 @@ with tab_versions:
                 restored_df = vm.load_version(selected_dataset, restore_ver)
                 if restored_df is not None:
                     st.session_state.df = restored_df
+                    # Otherwise the joined dataset would hide the restored one
+                    st.session_state.joined_df = None
+                    st.session_state.joined_profile = None
                     profiler = DataProfiler()
                     st.session_state.profile = profiler.profile_data(restored_df)
                     st.success(f"✅ Restored {selected_dataset} {restore_ver} — {len(restored_df):,} rows")
@@ -964,7 +1026,7 @@ with tab_benchmark:
                     title="Latency per Case (green=correct, red=incorrect)",
                     labels={"latency_ms": "Latency (ms)", "case_id": "Case ID"},
                 )
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, use_container_width=True, key="chart_8")
 
     # Historical benchmark runs
     st.subheader("Previous Runs")
@@ -1026,7 +1088,7 @@ with tab_perf:
                 color_continuous_scale="Greens",
                 labels={"success_rate_pct": "Success %", "agent": "Agent"},
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, key="chart_9")
 
         # Latency distribution
         buckets = dashboard.latency_buckets()
@@ -1040,7 +1102,7 @@ with tab_perf:
                 title="Latency Buckets",
                 color="Count", color_continuous_scale="Blues",
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, key="chart_10")
 
         # Retry distribution
         retry_dist = dashboard.retry_distribution()
@@ -1054,7 +1116,7 @@ with tab_perf:
                 title="Retry Count Distribution",
                 color="Count", color_continuous_scale="Reds",
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, key="chart_11")
 
         # Error breakdown
         errors = dashboard.error_breakdown()

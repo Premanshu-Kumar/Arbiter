@@ -17,7 +17,8 @@ cd backend
 python api.py
 ```
 
-The server will run on http://localhost:8000
+The server will run on http://localhost:8000 and only accepts connections from this
+computer. It has no authentication; set `API_HOST=0.0.0.0` only on a trusted network.
 
 ## API Endpoints
 
@@ -48,6 +49,27 @@ The server will run on http://localhost:8000
     "dtypes": {...},
     "missing_values": {...}
   }
+}
+```
+
+### POST /analyze
+**Run the multi-agent workflow on worksheet data** (used by the Excel add-in)
+
+**Request:** the first row of `data` holds the column names
+```json
+{
+  "question": "average age by gender",
+  "data": [["Gender", "Age"], ["M", 20], ["F", 30]]
+}
+```
+
+**Response:** `results` is a table with a header row
+```json
+{
+  "success": true,
+  "results": [["Gender", "mean_Age"], ["F", 30.0], ["M", 20.0]],
+  "chart_data": ["bar_chart"],
+  "insights": ["..."]
 }
 ```
 

@@ -10,6 +10,8 @@ import pandas as pd
 import duckdb
 import re
 
+from question_parser import quote_identifier
+
 
 class JoinConfig:
     """Configuration for a dataset join operation"""
@@ -79,8 +81,7 @@ class MultiFileJoiner:
         Returns:
             Profile dict for this dataset
         """
-        # Sanitise the name
-        safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", name).strip("_") or "dataset"
+        safe_name = self.safe_name(name)
         self.datasets[safe_name] = df
 
         # Build a lightweight profile
@@ -92,6 +93,11 @@ class MultiFileJoiner:
 
         print(f"📂 Registered dataset '{safe_name}': {len(df):,} rows x {len(df.columns)} cols")
         return profile
+
+    @staticmethod
+    def safe_name(name: str) -> str:
+        """Table name under which a dataset is registered"""
+        return re.sub(r"[^a-zA-Z0-9_]", "_", name).strip("_") or "dataset"
 
     def _profile_dataset(self, df: pd.DataFrame, name: str) -> Dict[str, Any]:
         """Generate a lightweight profile for a dataset"""
@@ -238,8 +244,7 @@ class MultiFileJoiner:
             result_df = self.conn.execute(sql).df()
 
             # Register the joined result
-            self.conn.register(result_name, result_df)
-            self.datasets[result_name] = result_df
+            self.register_dataset(result_name, result_df)
 
             print(f"Join successful: {len(result_df):,} rows x {len(result_df.columns)} cols")
 
@@ -262,13 +267,14 @@ class MultiFileJoiner:
     ) -> str:
         """Build the complete JOIN SQL statement"""
         # Start from the first left table
-        from_clause = join_configs[0].left_table
+        q = quote_identifier
+        from_clause = q(join_configs[0].left_table)
 
         join_clauses = []
         for cfg in join_configs:
             join_clauses.append(
-                f"{cfg.join_type} JOIN {cfg.right_table} "
-                f"ON {cfg.left_table}.{cfg.left_key} = {cfg.right_table}.{cfg.right_key}"
+                f"{cfg.join_type} JOIN {q(cfg.right_table)} "
+                f"ON {q(cfg.left_table)}.{q(cfg.left_key)} = {q(cfg.right_table)}.{q(cfg.right_key)}"
             )
 
         if select_columns:

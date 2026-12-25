@@ -13,7 +13,7 @@ import json
 import os
 import hashlib
 import shutil
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 VERSIONS_DIR = os.path.join("data", ".versions")
@@ -93,7 +93,7 @@ class DatasetVersionManager:
         Returns:
             DatasetVersion metadata object
         """
-        timestamp = datetime.utcnow().isoformat()
+        timestamp = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
         checksum = self._compute_checksum(df)
         version_id = f"v{self._next_version_number(dataset_name):04d}"
 
@@ -122,6 +122,20 @@ class DatasetVersionManager:
 
         print(f"💾 Dataset '{dataset_name}' saved as {version_id}")
         return version
+
+    def save_if_changed(self, dataset_name: str, df: pd.DataFrame, **kwargs):
+        """
+        Save a version only if the data differs from the latest one.
+
+        Returns:
+            (version, created): the latest version and whether it is new
+        """
+        versions = self.list_versions(dataset_name)
+        if versions:
+            latest = versions[-1]
+            if latest.columns == df.columns.tolist() and latest.checksum == self._compute_checksum(df):
+                return latest, False
+        return self.save_version(dataset_name, df, **kwargs), True
 
     # ------------------------------------------------------------------
     #  Loading versions
@@ -310,8 +324,9 @@ class DatasetVersionManager:
 
     def _next_version_number(self, dataset_name: str) -> int:
         """Return the next sequential version number"""
-        existing = self.list_versions(dataset_name)
-        return len(existing) + 1
+        # Not len() + 1: that would overwrite a version after a deletion
+        numbers = [int(v.version_id[1:]) for v in self.list_versions(dataset_name)]
+        return max(numbers, default=0) + 1
 
     def to_dataframe(self, dataset_name: str) -> pd.DataFrame:
         """Return the version history of a dataset as a DataFrame"""

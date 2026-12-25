@@ -1,187 +1,253 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
-import sys
-import os
-import pandas as pd
+"""
+FastAPI backend for the Excel add-in and other clients
+"""
 import json
+import os
+import sys
+from typing import Any, List, Optional
+
+import pandas as pd
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 # Add parent directory to path to import from main project
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_ROOT)
+
+import config
+from agents.profiler import DataProfiler
+from question_parser import build_sql, has_phrase, parse_question, split_columns
+from sandbox.executor import SafeExecutor
 
 app = FastAPI(title="Multi-Agent Data Analyst API")
 
-# CORS middleware - allow Excel Add-in and any frontend
+# CORS middleware - allow Excel Add-in and any frontend. Credentials are not
+# used, and must not be combined with a wildcard origin.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins for Excel Add-in
-    allow_credentials=True,
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Persistent storage file
-STORAGE_FILE = "temp/uploaded_data.json"
+# Persistent storage
+TEMP_DIR = os.path.join(PROJECT_ROOT, "temp")
+STORAGE_FILE = os.path.join(TEMP_DIR, "uploaded_data.json")
 
 def load_data():
     """Load uploaded data from storage"""
     if os.path.exists(STORAGE_FILE):
         with open(STORAGE_FILE, 'r') as f:
             data = json.load(f)
-            # Convert stored DataFrame back
-            if data.get("file_path") and os.path.exists(data["file_path"]):
-                try:
-                    df = pd.read_csv(data["file_path"]) if data["file_path"].endswith('.csv') else pd.read_excel(data["file_path"])
-                    data["df"] = df
-                except:
-                    data["df"] = None
-            return data
+        data["df"] = None
+        if data.get("file_path") and os.path.exists(data["file_path"]):
+            try:
+                data["df"] = DataProfiler().load_data(data["file_path"])
+            except Exception as e:
+                print(f"Could not reload {data['file_path']}: {e}")
+        return data
     return {"file_path": None, "df": None, "profile": None}
 
 def save_data(data):
     """Save uploaded data to storage"""
     # Don't save the actual DataFrame, just the file path and profile
-    save_data = {
-        "file_path": data.get("file_path"),
-        "profile": data.get("profile")
-    }
+    os.makedirs(TEMP_DIR, exist_ok=True)
     with open(STORAGE_FILE, 'w') as f:
-        json.dump(save_data, f)
+        json.dump({"file_path": data.get("file_path"), "profile": data.get("profile")}, f)
 
 class ChatRequest(BaseModel):
     question: str
-    context: dict = None
+    context: Optional[dict] = None
+
+class AnalyzeRequest(BaseModel):
+    question: str
+    data: List[List[Any]]   # first row holds the column names
 
 @app.get("/")
-async def root():
+def root():
     return {"message": "Multi-Agent Data Analyst API", "status": "running", "version": "1.0.0"}
 
 @app.post("/api/upload")
-async def upload_file(file: UploadFile = File(...)):
+def upload_file(file: UploadFile = File(...)):
     """Upload and profile a data file - for Excel Add-in and other clients"""
+    # Keep only the name: a client could send "../../something.csv"
+    filename = os.path.basename((file.filename or "").replace("\\", "/"))
+    if os.path.splitext(filename)[1].lower() not in config.ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Only CSV and Excel files are supported")
+    
+    content = file.file.read(config.MAX_FILE_SIZE + 1)
+    if len(content) > config.MAX_FILE_SIZE:
+        raise HTTPException(status_code=413, detail="File is too large")
+    
+    os.makedirs(TEMP_DIR, exist_ok=True)
+    file_path = os.path.join(TEMP_DIR, filename)
+    with open(file_path, "wb") as buffer:
+        buffer.write(content)
+    
     try:
-        # Create temp directory if it doesn't exist
-        os.makedirs("temp", exist_ok=True)
-        
-        # Save uploaded file
-        file_path = f"temp/{file.filename}"
-        with open(file_path, "wb") as buffer:
-            content = await file.read()
-            buffer.write(content)
-        
-        # Read and profile the data
-        try:
-            if file.filename.endswith('.csv'):
-                df = pd.read_csv(file_path)
-            else:
-                df = pd.read_excel(file_path)
-            
-            profile = {
-                "rows": len(df),
-                "columns": len(df.columns),
-                "column_names": df.columns.tolist(),
-                "dtypes": df.dtypes.astype(str).to_dict(),
-                "missing_values": df.isnull().sum().to_dict()
-            }
-            
-            # Save to persistent storage
-            save_data({
-                "file_path": file_path,
-                "df": df,
-                "profile": profile
-            })
-            
-            return {
-                "success": True,
-                "filename": file.filename,
-                "profile": profile
-            }
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"Failed to read file: {str(e)}"
-            }
+        df = DataProfiler().load_data(file_path)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return {"success": False, "error": f"Failed to read file: {str(e)}"}
+    
+    profile = {
+        "rows": len(df),
+        "columns": len(df.columns),
+        "column_names": [str(c) for c in df.columns],
+        "dtypes": {str(c): str(t) for c, t in df.dtypes.items()},
+        "missing_values": {str(c): int(n) for c, n in df.isnull().sum().items()}
+    }
+    save_data({"file_path": file_path, "profile": profile})
+    
+    return {"success": True, "filename": filename, "profile": profile}
+
+HELP = """You can ask me about:
+- Row/column counts
+- Column names
+- Data types
+- Missing values
+- Summary statistics
+- First few rows
+- Average, sum, count, maximum or minimum of a column
+- Grouped analysis (e.g., 'average [column] by [column]')
+- Rankings and filters (e.g., 'top 5 [column] by [column]', '[column] greater than 100')"""
+
+def answer_question(question: str, df: pd.DataFrame, profile: dict) -> str:
+    """Answer a question about the dataset with rules only"""
+    columns = profile["column_names"]
+    size = f"{profile['rows']} rows and {profile['columns']} columns"
+    df = df.rename(columns=str)
+    
+    # Questions about the dataset itself
+    if has_phrase(question, "row", "rows") and (
+        has_phrase(question, "column", "columns", "how many", "number of", "count")
+    ):
+        return f"Your dataset has {size}.\n\nColumns: {', '.join(columns)}"
+    if has_phrase(question, "column", "columns") and has_phrase(
+        question, "name", "names", "which", "what", "list", "how many"
+    ):
+        return f"The {len(columns)} columns in your dataset are: {', '.join(columns)}"
+    if has_phrase(question, "data type", "data types", "dtype", "dtypes", "column types"):
+        return "Column data types:\n" + "\n".join(f"{c}: {t}" for c, t in profile["dtypes"].items())
+    if has_phrase(question, "missing", "null", "nulls"):
+        missing = [f"{c}: {n}" for c, n in profile["missing_values"].items() if n > 0]
+        if not missing:
+            return "There are no missing values in your dataset."
+        return "Missing values:\n" + "\n".join(missing)
+    if has_phrase(question, "describe", "summary", "summarize"):
+        return f"Dataset summary:\n{df.describe().to_string()}"
+    if has_phrase(question, "head", "first few rows", "first rows", "preview"):
+        return f"First 5 rows:\n{df.head().to_string()}"
+    
+    # Questions about the values
+    numeric, categorical = split_columns(df)
+    intent = parse_question(question, numeric, categorical)
+    understood = (
+        intent.aggregation or intent.filters or intent.correlation_columns
+        or intent.sort_descending is not None
+    )
+    if not understood:
+        return f"I understand you want to: {question}\n\nYour dataset has {size}: {', '.join(columns)}.\n\n{HELP}"
+    if intent.aggregation not in (None, "count") and not numeric:
+        return f"Cannot calculate the {intent.aggregation}: the dataset has no numeric columns."
+    
+    executor = SafeExecutor()
+    try:
+        executor.setup_duckdb(df)
+        execution = executor.execute_sql(build_sql(intent, numeric))
+    finally:
+        executor.close()
+    if not execution["success"]:
+        return f"Could not answer the question: {execution['error']}"
+    
+    result = execution["result"]
+    if result.empty:
+        return "No rows match your question."
+    
+    if intent.aggregation and not intent.group_column:
+        return "\n".join(f"{c}: {_number(v)}" for c, v in result.iloc[0].items())
+    if intent.aggregation:
+        # A table with one line per group
+        lines = [
+            f"{row.iloc[0]}: " + ", ".join(_number(v) for v in row.iloc[1:])
+            for _, row in result.iterrows()
+        ]
+        measures = ", ".join(result.columns[1:])
+        response = f"{measures} by {intent.group_column}:\n" + "\n".join(lines)
+        top = result.iloc[:, 1].idxmax() if result.iloc[:, 1].notna().any() else None
+        if top is not None and len(result) > 1:
+            response += f"\n\nHighest: {result.iloc[top, 0]} with {_number(result.iloc[top, 1])}"
+        return response
+    
+    shown = result.head(50)
+    response = shown.to_string(index=False)
+    if len(result) > len(shown):
+        response += f"\n\n... {len(result)} rows in total"
+    return response
+
+def _number(value: Any) -> str:
+    """Format a value without decimals where there are none"""
+    if pd.isna(value):
+        return "n/a"
+    if isinstance(value, str) or float(value).is_integer():
+        return str(value) if isinstance(value, str) else str(int(value))
+    return f"{value:.2f}"
 
 @app.post("/api/chat")
-async def chat(request: ChatRequest):
+def chat(request: ChatRequest):
     """Chat interface for data analysis - for Excel Add-in and other clients"""
+    data = load_data()
+    if data["df"] is None:
+        response = "Please upload a CSV or Excel file first using the upload section. Once uploaded, you can ask questions about your data!"
+    else:
+        response = answer_question(request.question, data["df"], data["profile"])
+    return {"success": True, "question": request.question, "response": response}
+
+@app.post("/analyze")
+def analyze(request: AnalyzeRequest):
+    """Run the multi-agent workflow on a worksheet - used by the Excel add-in"""
+    rows = [row for row in request.data if any(cell not in (None, "") for cell in row)]
+    if len(rows) < 2:
+        return {"success": False, "error": "The sheet needs a header row and at least one data row"}
+    
+    header = [str(h).strip() or f"Column{i}" for i, h in enumerate(rows[0], 1)]
+    if len(set(header)) != len(header):
+        return {"success": False, "error": "Column names must be unique"}
     try:
-        # Load data from persistent storage
-        data = load_data()
-        
-        # Check if data is uploaded
-        if data["df"] is None:
-            return {
-                "success": True,
-                "question": request.question,
-                "response": "Please upload a CSV or Excel file first using the upload section. Once uploaded, you can ask questions about your data!"
-            }
-        
-        # Get data info
-        profile = data["profile"]
-        columns = profile["column_names"]
-        df = data["df"]
-        
-        # Simple analysis based on question
-        question_lower = request.question.lower()
-        
-        # Check for common queries
-        if 'row' in question_lower and 'column' in question_lower:
-            response = f"Your dataset has {profile['rows']} rows and {profile['columns']} columns.\n\nColumns: {', '.join(columns)}"
-        elif 'column' in question_lower and 'name' in question_lower:
-            response = f"The columns in your dataset are: {', '.join(columns)}"
-        elif 'type' in question_lower or 'dtype' in question_lower:
-            dtype_info = "\n".join([f"{col}: {dtype}" for col, dtype in profile["dtypes"].items()])
-            response = f"Column data types:\n{dtype_info}"
-        elif 'missing' in question_lower or 'null' in question_lower:
-            missing_info = "\n".join([f"{col}: {count}" for col, count in profile["missing_values"].items() if count > 0])
-            if missing_info:
-                response = f"Missing values:\n{missing_info}"
-            else:
-                response = "There are no missing values in your dataset."
-        elif 'describe' in question_lower or 'summary' in question_lower:
-            summary = df.describe().to_string()
-            response = f"Dataset summary:\n{summary}"
-        elif 'head' in question_lower or 'first' in question_lower:
-            head = df.head().to_string()
-            response = f"First 5 rows:\n{head}"
-        elif 'average' in question_lower or 'mean' in question_lower:
-            numeric_cols = df.select_dtypes(include=['number']).columns
-            if len(numeric_cols) > 0:
-                means = df[numeric_cols].mean().to_string()
-                response = f"Average values:\n{means}"
-            else:
-                response = "No numeric columns found in the dataset."
-        elif 'max' in question_lower or 'maximum' in question_lower:
-            numeric_cols = df.select_dtypes(include=['number']).columns
-            if len(numeric_cols) > 0:
-                maxs = df[numeric_cols].max().to_string()
-                response = f"Maximum values:\n{maxs}"
-            else:
-                response = "No numeric columns found in the dataset."
-        elif 'min' in question_lower or 'minimum' in question_lower:
-            numeric_cols = df.select_dtypes(include=['number']).columns
-            if len(numeric_cols) > 0:
-                mins = df[numeric_cols].min().to_string()
-                response = f"Minimum values:\n{mins}"
-            else:
-                response = "No numeric columns found in the dataset."
-        else:
-            response = f"I understand you want to: {request.question}\n\nYour dataset has {profile['rows']} rows and {profile['columns']} columns: {', '.join(columns)}.\n\nYou can ask me about:\n- Row/column counts\n- Column names\n- Data types\n- Missing values\n- Summary statistics\n- First few rows\n- Average/mean values\n- Maximum/minimum values"
-        
-        return {
-            "success": True,
-            "question": request.question,
-            "response": response
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        df = pd.DataFrame(rows[1:], columns=header).replace("", None).infer_objects()
+    except ValueError as e:
+        return {"success": False, "error": f"Could not read the sheet: {e}"}
+    
+    from graph import AnalystWorkflow   # slow to import, only needed here
+    profile = DataProfiler().profile_data(df)
+    workflow = AnalystWorkflow()
+    try:
+        state = workflow.run(request.question, df, profile["schema"], profile)
+    finally:
+        workflow.close()
+    
+    if state.get("error"):
+        return {"success": False, "error": state["error"]}
+    
+    result = state.get("result")
+    if isinstance(result, pd.DataFrame):
+        # to_json turns NaN into null and dates into text
+        table = json.loads(result.to_json(orient="split", date_format="iso"))
+        results = [[str(c) for c in table["columns"]]] + table["data"]
+    else:
+        lines = result if isinstance(result, list) else [result]
+        results = [["result"]] + [[str(line)] for line in lines]
+    
+    return {
+        "success": True,
+        "results": results,
+        "chart_data": state.get("charts") or None,
+        "insights": state.get("insights", []),
+    }
 
 @app.get("/api/status")
-async def status():
+def status():
     """Check if data is uploaded"""
     data = load_data()
     return {
@@ -191,4 +257,5 @@ async def status():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # Local only by default: the API has no authentication
+    uvicorn.run(app, host=os.getenv("API_HOST", "127.0.0.1"), port=int(os.getenv("API_PORT", "8000")))

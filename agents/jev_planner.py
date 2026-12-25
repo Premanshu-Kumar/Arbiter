@@ -2,6 +2,7 @@
 Jev Planner Agent - Uses Jev decision engine to plan analysis strategy
 """
 from typing import Dict, Any
+from question_parser import has_phrase
 from decision.jev_client import JevClient
 import config
 
@@ -66,25 +67,25 @@ class JevPlanner:
         
         # Determine if time series analysis is needed
         question_lower = question.lower()
-        plan["requires_time_series"] = any(keyword in question_lower for keyword in [
-            "trend", "over time", "month", "year", "date", "time", "daily", "weekly",
+        plan["requires_time_series"] = has_phrase(question_lower, *[
+            "trend", "trends", "over time", "month", "year", "date", "time", "daily", "weekly",
             "monthly", "quarterly", "annually", "historical", "change"
         ])
         
         # Determine if aggregation is needed
-        plan["requires_aggregation"] = any(keyword in question_lower for keyword in [
+        plan["requires_aggregation"] = has_phrase(question_lower, *[
             "sum", "average", "mean", "count", "total", "aggregate", "group by",
             "per", "each", "by", "top", "bottom", "highest", "lowest"
         ])
         
         # Determine if filtering is needed
-        plan["requires_filtering"] = any(keyword in question_lower for keyword in [
+        plan["requires_filtering"] = has_phrase(question_lower, *[
             "where", "when", "only", "specific", "during", "between", "after", "before",
             "greater than", "less than", "equal to", "contains"
         ])
         
         # Determine if sorting is needed
-        plan["requires_sorting"] = any(keyword in question_lower for keyword in [
+        plan["requires_sorting"] = has_phrase(question_lower, *[
             "top", "bottom", "highest", "lowest", "first", "last", "most", "least",
             "order by", "sort", "rank", "largest", "smallest"
         ])
@@ -102,32 +103,32 @@ class JevPlanner:
         question_lower = question.lower()
         
         # Time series trends
-        if any(keyword in question_lower for keyword in [
-            "trend", "over time", "change", "growth", "decline", "pattern"
+        if has_phrase(question_lower, *[
+            "trend", "trends", "over time", "change", "growth", "decline", "pattern"
         ]):
             return "line_chart"
         
         # Comparisons between categories
-        if any(keyword in question_lower for keyword in [
-            "compare", "vs", "versus", "difference", "between", "top", "bottom"
+        if has_phrase(question_lower, *[
+            "compare", "versus", "difference", "top", "bottom"
         ]):
             return "bar_chart"
         
         # Distributions
-        if any(keyword in question_lower for keyword in [
+        if has_phrase(question_lower, *[
             "distribution", "spread", "range", "histogram", "frequency"
         ]):
             return "histogram"
         
         # Relationships/correlations
-        if any(keyword in question_lower for keyword in [
-            "relationship", "correlation", "between", "vs", "scatter"
+        if has_phrase(question_lower, *[
+            "relationship", "correlation", "vs", "scatter"
         ]):
             return "scatter_plot"
         
         # Part-to-whole
-        if any(keyword in question_lower for keyword in [
-            "proportion", "percentage", "share", "composition", "breakdown"
+        if has_phrase(question_lower, *[
+            "proportion", "percentage", "percent", "share", "composition", "breakdown"
         ]):
             return "pie_chart"
         

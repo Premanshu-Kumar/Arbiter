@@ -4,6 +4,7 @@ Jev Client - Interface for Jev decision engine
 import requests
 import json
 from typing import Dict, Any, Optional
+from question_parser import has_phrase
 import config
 
 
@@ -13,7 +14,7 @@ class JevClient:
     def __init__(self, api_key: str = None, model: str = None):
         self.api_key = api_key or config.JEV_API_KEY
         self.model = model or config.JEV_MODEL
-        self.base_url = "https://api.jev.ai/v1"  # Placeholder - adjust based on actual Jev API
+        self.base_url = config.JEV_BASE_URL.rstrip("/")
         
         if not self.api_key:
             print("Warning: JEV_API_KEY not configured. Using fallback logic.")
@@ -89,21 +90,28 @@ class JevClient:
         """Fallback rule-based decision making when Jev is unavailable"""
         
         if decision_type == "routing":
-            # Default to SQL for aggregation, Python for complex operations
-            question = context.get("question", "").lower()
+            question = context.get("question", "")
             
-            if any(word in question for word in ["average", "sum", "count", "group", "total"]):
+            if has_phrase(question, "predict", "forecast", "cluster", "clusters",
+                          "clustering", "segment", "segments", "segmentation",
+                          "anomaly", "anomalies", "classify"):
                 return {
-                    "decision": {"method": "SQL"},
+                    "decision": {"method": "ML"},
                     "confidence": 0.7,
-                    "reasoning": "Rule-based: Aggregation keywords suggest SQL"
+                    "reasoning": "Rule-based: Question asks for a machine learning task"
                 }
-            else:
+            if has_phrase(question, "correlation", "distribution", "outlier", "outliers",
+                          "rolling", "heatmap", "seasonal", "seasonality", "regression"):
                 return {
                     "decision": {"method": "Python"},
                     "confidence": 0.6,
-                    "reasoning": "Rule-based: Default to Python for general queries"
+                    "reasoning": "Rule-based: Statistical question suits Python"
                 }
+            return {
+                "decision": {"method": "SQL"},
+                "confidence": 0.7,
+                "reasoning": "Rule-based: Filtering, ranking and aggregation suit SQL"
+            }
         
         elif decision_type == "validation":
             # Accept results unless there are obvious errors

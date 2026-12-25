@@ -141,10 +141,11 @@ class AnalystWorkflow:
         # Phase 8: After Excel sheet selection
         workflow.add_conditional_edges(
             "excel_sheet_selection",
-            self._route_to_agent,
+            self._route_by_method,
             {
                 "sql": "sql_agent",
                 "python": "python_agent",
+                "ml": "ml_agent",
                 "error": END
             }
         )
@@ -152,7 +153,7 @@ class AnalystWorkflow:
         # Phase 8: After Google Sheets load
         workflow.add_conditional_edges(
             "google_sheets_load",
-            self._route_to_agent,
+            self._route_by_method,
             {
                 "sql": "sql_agent",
                 "python": "python_agent",
@@ -164,7 +165,7 @@ class AnalystWorkflow:
         # Phase 9: After ML agent
         workflow.add_conditional_edges(
             "ml_agent",
-            self._route_after_execution,
+            self._route_after_ml,
             {
                 "validator": "validator",
                 "error": END
@@ -210,7 +211,13 @@ class AnalystWorkflow:
                 data_profile=data_profile
             )
             
-            state["decision"] = plan["decision"]
+            # Keep the whole plan: later nodes need the chart type and the
+            # requires_* flags, not just the routing decision
+            decision = plan["decision"] if isinstance(plan["decision"], dict) else {}
+            state["decision"] = {
+                **{k: v for k, v in plan.items() if k != "decision"}, **decision
+            }
+            state["error"] = None
             state["confidence"] = plan["confidence"]
             state["selected_agent"] = plan["method"]
             
@@ -233,6 +240,9 @@ class AnalystWorkflow:
                 raise Exception("No DataFrame available in state")
             
             self.executor.setup_duckdb(state["df"], "data")
+            
+            if self._run_healed_code(state, "sql"):
+                return state
             
             plan = {
                 "method": "SQL",
@@ -306,6 +316,9 @@ class AnalystWorkflow:
         print("🤖 Python Agent: Generating and executing Python...")
         
         try:
+            if self._run_healed_code(state, "python"):
+                return state
+            
             plan = {
                 "method": "Python",
                 "requires_aggregation": state["decision"].get("requires_aggregation", False),
@@ -375,6 +388,27 @@ class AnalystWorkflow:
         
         return state
     
+    def _run_healed_code(self, state: AnalystState, code_type: str) -> bool:
+        """Execute code fixed by the self-healer. Returns False if there is none."""
+        if not state.get("use_healed_code") or state.get("code_type") != code_type:
+            return False
+        
+        state["use_healed_code"] = False
+        print("   Running the self-healed code")
+        if code_type == "sql":
+            execution = self.executor.execute_sql(state["code"])
+        else:
+            execution = self.executor.execute_python(state["code"], state["df"])
+        
+        if execution["success"]:
+            state["result"] = execution["result"]
+            state["error"] = None
+        else:
+            state["error"] = execution["error"]
+            state["failed_agent"] = "SQL" if code_type == "sql" else "Python"
+            print(f"   Healed code failed: {execution['error']}")
+        return True
+    
     def _self_heal_node(self, state: AnalystState) -> AnalystState:
         """Self-healing node - attempts to fix broken code"""
         print("🔧 Self-Healer: Attempting to fix code...")
@@ -385,7 +419,7 @@ class AnalystWorkflow:
             fix_result = self.self_healer.heal(
                 code=state.get("code", ""),
                 code_type=state.get("code_type", ""),
-                error=state.get("error", ""),
+                error=state.get("error") or "",
                 question=state["question"],
                 schema=state["schema"],
                 plan=state["decision"],
@@ -398,6 +432,7 @@ class AnalystWorkflow:
             if fix_result.get("success"):
                 state["code"] = fix_result["code"]
                 state["error"] = None  # Clear the error so execution is reattempted
+                state["use_healed_code"] = True
                 print(f"   Fix applied ({fix_result['fix_type']}): {fix_result['reasoning']}")
             else:
                 print(f"   Fix failed: {fix_result['reasoning']}")
@@ -485,6 +520,7 @@ class AnalystWorkflow:
                 print("   ⚠️  Cross-check found discrepancies:")
                 for d in cross_result.get("discrepancies", [])[:3]:
                     print(f"      - {d}")
+                state["retry_count"] = state.get("retry_count", 0) + 1
             else:
                 print("   ℹ️  Cross-check inconclusive")
             
@@ -507,6 +543,11 @@ class AnalystWorkflow:
                 state["charts"] = []
                 return state
             
+            if state["result"].empty or state["result"].size == 1:
+                print("   Nothing to plot")
+                state["charts"] = []
+                return state
+            
             chart_type = state["decision"].get("visualization", "bar_chart")
             
             viz_result = self.viz_agent.generate_chart(
@@ -517,7 +558,8 @@ class AnalystWorkflow:
             )
             
             if viz_result.get("success") is True:
-                state["charts"] = [chart_type]
+                state["charts"] = [viz_result["chart_type"]]
+                state["chart_json"] = viz_result["chart_json"]
                 print(f"   Chart generated: {chart_type}")
             else:
                 state["charts"] = []
@@ -714,7 +756,7 @@ class AnalystWorkflow:
             )
             
             if result.get("success") is True:
-                state["result"] = result.get("predictions", [])
+                state["result"] = self._ml_result_table(result)
                 state["selected_agent"] = "ML"
                 state["code_type"] = "ml"
                 state["code"] = f"ML Task: {result.get('task')}"
@@ -722,7 +764,8 @@ class AnalystWorkflow:
                 # Update ML state
                 state["ml_task"] = result.get("task")
                 state["ml_method"] = result.get("method", "auto")
-                state["ml_model"] = "RandomForest"  # Default model
+                model = self.ml_agent.model
+                state["ml_model"] = type(model).__name__ if model is not None else "statistical"
                 state["ml_predictions"] = result.get("predictions", [])
                 state["ml_metrics"] = result.get("metrics", {})
                 state["ml_feature_importance"] = result.get("feature_importance", {})
@@ -765,6 +808,29 @@ class AnalystWorkflow:
         
         return state
     
+    @staticmethod
+    def _ml_result_table(result: dict) -> pd.DataFrame:
+        """Present the outcome of any ML task as a table"""
+        task = result.get("task")
+        if task == "clustering":
+            return result["data_with_clusters"]
+        if task == "anomaly_detection":
+            return result["anomaly_data"].reset_index(drop=True)
+        if task == "forecasting":
+            values = list(result["forecast"])
+            return pd.DataFrame({
+                "period": range(1, len(values) + 1),
+                f"forecast_{result['target']}": values,
+            })
+        if task == "correlation_analysis":
+            matrix = pd.DataFrame(result["correlation_matrix"])
+            return matrix.rename_axis("column").reset_index()
+        if "predictions" in result:
+            return pd.DataFrame({
+                "actual": result.get("actual"), "predicted": result["predictions"]
+            })
+        return pd.DataFrame({"insight": result.get("insights", [])})
+    
     # ==================================================================
     #  Routing functions
     # ==================================================================
@@ -777,6 +843,10 @@ class AnalystWorkflow:
         elif state.get("excel_sheet_names") and len(state.get("excel_sheet_names", [])) > 1:
             return "excel_sheet"
         
+        return self._route_by_method(state)
+    
+    def _route_by_method(self, state: AnalystState) -> Literal["sql", "python", "ml", "error"]:
+        """Route on the planned method only, once the data has been loaded"""
         # Check for ML task
         method = state.get("selected_agent", "").lower()
         task = state.get("decision", {}).get("method", "").lower()
@@ -785,7 +855,7 @@ class AnalystWorkflow:
             return "ml"
         
         # Standard agent routing
-        if method == "sql":
+        if method in ("sql", "both"):   # BOTH: SQL first, then the cross-check
             return "sql"
         elif method == "python":
             return "python"
@@ -821,6 +891,10 @@ class AnalystWorkflow:
         
         return "validator"
     
+    def _route_after_ml(self, state: AnalystState) -> Literal["validator", "error"]:
+        """ML runs fixed code, so there is nothing for the self-healer to repair"""
+        return "error" if state.get("error") is not None else "validator"
+    
     def _route_after_heal(self, state: AnalystState) -> Literal["sql_agent", "python_agent", "validator", "error"]:
         """Route after self-healing — re-execute with the fixed code"""
         if state.get("error") is not None:
@@ -847,7 +921,7 @@ class AnalystWorkflow:
         """Route after validation — includes cross-check and self-heal options"""
         if state.get("valid", False):
             # Check if cross-check is warranted
-            if self.policy.should_cross_check(
+            if state.get("code_type") != "ml" and self.policy.should_cross_check(
                 state.get("decision", {}),
                 state.get("confidence", 0.5),
             ) and not state.get("cross_check_performed", False):
@@ -878,7 +952,6 @@ class AnalystWorkflow:
         
         # Mismatch — retry if we haven't exhausted retries
         if state.get("retry_count", 0) < config.MAX_RETRIES:
-            state["retry_count"] = state.get("retry_count", 0) + 1
             return "retry"
         
         # Exhausted retries — proceed with what we have
@@ -932,6 +1005,8 @@ class AnalystWorkflow:
             "suggested_fixes": [],
             # Output
             "charts": [],
+            "chart_json": None,
+            "use_healed_code": False,
             "insights": [],
             "report": "",
             "df": df,

@@ -40,11 +40,18 @@ data/*.csv
 data/*.xlsx
 data/*.xls
 !data/sample.csv
+data/.versions/
+data/excel_addin_project/
+temp/
+eval/benchmarks/
+eval/performance_metrics.jsonl
+.pytest_cache/
 
 # Reports
 reports/*.html
 reports/*.pdf
 reports/*.md
+reports/*.xlsx
 
 # Cache
 .cache/

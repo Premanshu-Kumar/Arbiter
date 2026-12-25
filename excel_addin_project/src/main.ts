@@ -25,21 +25,19 @@ export async function getExcelData(): Promise<any[][]> {
   });
 }
 
-export async function writeResultsToExcel(results: any[][], startCell: string = 'A1'): Promise<void> {
+// Results go to a new sheet, so that the user's data is never overwritten
+export async function writeResultsToExcel(results: any[][], withChart: boolean = false): Promise<void> {
+  if (results.length === 0) {
+    return;
+  }
   return Excel.run(async (context) => {
-    const sheet = context.workbook.worksheets.getActiveWorksheet();
-    const range = sheet.getRange(startCell);
+    const sheet = context.workbook.worksheets.add();
+    const range = sheet.getRange('A1').getResizedRange(results.length - 1, results[0].length - 1);
     range.values = results;
-    await context.sync();
-  });
-}
-
-export async function createChart(dataRange: string, chartType: any = 'ColumnClustered'): Promise<void> {
-  return Excel.run(async (context) => {
-    const sheet = context.workbook.worksheets.getActiveWorksheet();
-    const range = sheet.getRange(dataRange);
-    const chart = sheet.charts.add(chartType, range);
-    chart.title.text = 'Analysis Results';
+    if (withChart) {
+      const chart = sheet.charts.add('ColumnClustered' as any, range);
+      chart.title.text = 'Analysis Results';
+    }
     await context.sync();
   });
 }

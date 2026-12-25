@@ -2,7 +2,7 @@
 // App.tsx - Main React component
 
 import React, { useState, useEffect } from 'react';
-import { getExcelData, writeResultsToExcel, createChart, createSummarySheet } from './main';
+import { getExcelData, writeResultsToExcel } from './main';
 
 const App: React.FC = () => {
   const [question, setQuestion] = useState('');
@@ -33,13 +33,8 @@ const App: React.FC = () => {
       if (data.success) {
         setResults(data.results);
         
-        // Write results back to Excel
-        await writeResultsToExcel(data.results, 'A10');
-        
-        // Create chart if applicable
-        if (data.chart_data) {
-          await createChart('A10', 'ColumnClustered');
-        }
+        // Write results (and a chart if applicable) to a new sheet
+        await writeResultsToExcel(data.results, Boolean(data.chart_data));
       } else {
         setError(data.error);
       }

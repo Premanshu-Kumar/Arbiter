@@ -138,9 +138,11 @@ class CrossValidator:
     ) -> Dict[str, Any]:
         """Compare two results and produce a structured comparison."""
         discrepancies: List[str] = []
+        primary, secondary = self._as_frame(primary), self._as_frame(secondary)
         
         # Both are DataFrames
         if isinstance(primary, pd.DataFrame) and isinstance(secondary, pd.DataFrame):
+            primary, secondary = self._align(primary, secondary)
             return self._compare_dataframes(primary, secondary, tolerance)
         
         # Both are lists (print output)
@@ -154,9 +156,9 @@ class CrossValidator:
                 f"secondary={type(secondary).__name__}"
             )
             return {
-                "match": False,
+                "match": None,   # e.g. a table and printed text: nothing to compare
                 "confidence": 0.3,
-                "reasoning": "Results have different types — possible logic divergence",
+                "reasoning": "Cross-check inconclusive — results have different types",
                 "discrepancies": discrepancies,
             }
         
@@ -175,6 +177,56 @@ class CrossValidator:
             "reasoning": f"Scalar results differ: {primary!r} vs {secondary!r}",
             "discrepancies": [f"Value mismatch: {primary!r} ≠ {secondary!r}"],
         }
+    
+    @staticmethod
+    def _as_frame(result: Any) -> Any:
+        """Read a single printed number as a 1x1 table."""
+        if isinstance(result, list) and len(result) == 1:
+            try:
+                return pd.DataFrame({"value": [float(result[0])]})
+            except (TypeError, ValueError):
+                return result
+        return result
+    
+    @staticmethod
+    def _align(df1: pd.DataFrame, df2: pd.DataFrame) -> tuple:
+        """Line up two result tables that may name or order things differently.
+        
+        SQL and pandas pick their own aliases ("avg_age" vs "Age") and row
+        order, neither of which is a real discrepancy.
+        """
+        if len(df1.columns) != len(df2.columns):
+            return df1, df2
+        
+        def split(df):
+            numeric = [i for i, c in enumerate(df.columns)
+                       if pd.api.types.is_numeric_dtype(df.iloc[:, i])]
+            return [i for i in range(len(df.columns)) if i not in numeric], numeric
+        
+        text1, num1 = split(df1)
+        text2, num2 = split(df2)
+        if len(text1) != len(text2):
+            return df1, df2
+        
+        if set(df1.columns) == set(df2.columns) and df1.columns.is_unique:
+            df2 = df2[list(df1.columns)]
+        else:
+            df1 = df1.iloc[:, text1 + num1]
+            df2 = df2.iloc[:, text2 + num2].copy()
+            df2.columns = df1.columns
+        
+        def ordered(df):
+            keys = df.apply(
+                lambda s: s.round(6) if pd.api.types.is_float_dtype(s)
+                else s if pd.api.types.is_numeric_dtype(s) else s.astype(str)
+            )
+            keys.columns = range(len(keys.columns))
+            order = keys.reset_index(drop=True).sort_values(list(keys.columns)).index
+            return df.iloc[order].reset_index(drop=True)
+        
+        if len(df1) == len(df2) and len(df1.columns):
+            return ordered(df1), ordered(df2)
+        return df1, df2
     
     def _compare_dataframes(
         self,

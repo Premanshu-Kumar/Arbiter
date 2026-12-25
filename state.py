@@ -58,6 +58,7 @@ class AnalystState(TypedDict):
     
     # Output
     charts: list[str]
+    chart_json: Optional[str]          # Plotly figure, serialised as JSON
     insights: list[str]
     report: str
 
@@ -71,6 +72,9 @@ class AnalystState(TypedDict):
 
     # Dataset versioning
     dataset_version_id: Optional[str]  # Version ID of the active dataset
+
+    # Set by the self-healer: run state["code"] instead of generating new code
+    use_healed_code: bool
 
     # Performance tracking
     latency_ms: float                # End-to-end latency for this run

@@ -1,15 +1,61 @@
 """
 Safe Executor - Executes SQL and Python code in a sandboxed environment
 """
-import duckdb
-import pandas as pd
-import signal
+import builtins
 import threading
-import time
 import re
+
+import duckdb
+import numpy as np
+import pandas as pd
 from typing import Dict, Any, Optional
 import config
 from sandbox.safety import SQLSafetyValidator, PythonSafetyValidator
+
+
+# Built-ins available to generated code. Anything not listed is unavailable.
+SAFE_BUILTINS = [
+    'abs', 'all', 'any', 'bool', 'dict', 'divmod', 'enumerate', 'filter',
+    'float', 'format', 'frozenset', 'int', 'isinstance', 'iter', 'len', 'list',
+    'map', 'max', 'min', 'next', 'pow', 'range', 'repr', 'reversed', 'round',
+    'set', 'slice', 'sorted', 'str', 'sum', 'tuple', 'zip',
+    'Exception', 'ValueError', 'TypeError', 'KeyError', 'IndexError',
+    'AttributeError', 'ZeroDivisionError', 'StopIteration',
+]
+
+
+def open_sandboxed_connection() -> duckdb.DuckDBPyConnection:
+    """In-memory DuckDB that cannot touch files, the network or Python variables."""
+    return duckdb.connect(config={
+        'enable_external_access': 'false',
+        'python_enable_replacements': 'false',
+        'lock_configuration': 'true',
+    })
+
+
+def _restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
+    """Import hook that only lets whitelisted modules through."""
+    if level != 0 or name.split('.')[0] not in PythonSafetyValidator.ALLOWED_MODULES:
+        raise ImportError(f"Blocked import: {name}")
+    return builtins.__import__(name, globals, locals, fromlist, level)
+
+
+def _to_frame(value: Any) -> Any:
+    """Turn Series and indexed DataFrames into flat DataFrames."""
+    if isinstance(value, pd.Series):
+        name = value.name if value.name is not None else 'value'
+        if name in value.index.names:
+            name = f'{name}_value'
+        value = value.to_frame(name=name)
+    if isinstance(value, pd.DataFrame):
+        labelled = any(n is not None for n in value.index.names)
+        if labelled or not pd.api.types.is_integer_dtype(value.index.dtype):
+            try:
+                return value.reset_index()
+            except ValueError:   # index name already used by a column
+                return value
+        return value.reset_index(drop=True)
+    return value
 
 
 class SafeExecutor:
@@ -24,7 +70,8 @@ class SafeExecutor:
     def setup_duckdb(self, df: pd.DataFrame, table_name: str = "data") -> bool:
         """Setup DuckDB connection and register DataFrame"""
         try:
-            self.conn = duckdb.connect()
+            self.close()
+            self.conn = open_sandboxed_connection()
             self.conn.register(table_name, df)
             self.table_name = table_name
             return True
@@ -48,6 +95,9 @@ class SafeExecutor:
             Execution result with metadata
         """
         timeout = timeout or config.EXECUTION_TIMEOUT
+        
+        # LLMs often add comments; they are harmless once removed
+        sql = self.sql_validator.strip_comments(sql)
         
         # Validate SQL first
         is_valid, error = self.sql_validator.validate(sql)
@@ -75,6 +125,8 @@ class SafeExecutor:
             }
             
         except TimeoutError:
+            if self.conn:
+                self.conn.interrupt()
             return {
                 "success": False,
                 "error": "Query execution timeout",
@@ -95,8 +147,8 @@ class SafeExecutor:
             raise Exception("DuckDB connection not established")
         
         # Replace table name if needed (case-insensitive)
-        sql = re.sub(r'FROM\s+data', f'FROM {self.table_name}', sql, flags=re.IGNORECASE)
-        sql = re.sub(r'from\s+data', f'from {self.table_name}', sql, flags=re.IGNORECASE)
+        if self.table_name != 'data':
+            sql = re.sub(r'\b(FROM|JOIN)\s+data\b', rf'\1 {self.table_name}', sql, flags=re.IGNORECASE)
         
         result = self.conn.execute(sql).fetchdf()
         return result
@@ -163,57 +215,44 @@ class SafeExecutor:
     
     def _execute_python_internal(self, code: str, df: pd.DataFrame) -> Any:
         """Internal Python execution with restricted environment"""
-        # Create restricted execution environment
-        allowed_globals = {
+        printed = []
+        
+        def capture_print(*args, **kwargs):
+            printed.append(args)
+        
+        safe_builtins = {name: getattr(builtins, name) for name in SAFE_BUILTINS}
+        safe_builtins['print'] = capture_print
+        safe_builtins['__import__'] = _restricted_import
+        
+        # One namespace, so that lambdas, functions and comprehensions can see
+        # variables. The copy keeps generated code from changing the dataset.
+        namespace = {
+            '__builtins__': safe_builtins,
+            '__name__': 'sandbox',
             'pd': pd,
-            'df': df,
-            '__builtins__': {
-                'print': print,
-                'len': len,
-                'range': range,
-                'int': int,
-                'float': float,
-                'str': str,
-                'bool': bool,
-                'list': list,
-                'dict': dict,
-                'tuple': tuple,
-                'set': set,
-                'sum': sum,
-                'max': max,
-                'min': min,
-                'abs': abs,
-                'round': round,
-                'enumerate': enumerate,
-                'zip': zip,
-                'filter': filter,
-                'map': map,
-                'sorted': sorted,
-                'any': any,
-                'all': all,
-            }
+            'np': np,
+            'df': df.copy(),
         }
         
-        # Capture output
-        output_buffer = []
-        
-        def custom_print(*args, **kwargs):
-            output_buffer.append(' '.join(str(arg) for arg in args))
-        
-        allowed_globals['print'] = custom_print
-        
-        # Execute code
         try:
-            exec(code, allowed_globals, {})
-            
-            # Try to return the last meaningful result
-            if len(output_buffer) > 0:
-                return output_buffer
-            else:
-                return "Code executed successfully (no output)"
-                
+            exec(code, namespace)
         except Exception as e:
-            raise Exception(f"Execution error: {str(e)}")
+            raise Exception(f"Execution error: {type(e).__name__}: {e}") from e
+        
+        # Prefer tabular output: it can be validated, charted and exported
+        tabular = (pd.DataFrame, pd.Series)
+        for args in reversed(printed):
+            if len(args) == 1 and isinstance(args[0], tabular):
+                return _to_frame(args[0])
+        
+        result = namespace.get('result')
+        if isinstance(result, tabular):
+            return _to_frame(result)
+        if printed:
+            return [' '.join(str(arg) for arg in args) for args in printed]
+        if result is not None:
+            return [str(result)]
+        return "Code executed successfully (no output)"
     
     def _execute_with_timeout(self, func, *args, **kwargs):
         """Execute function with timeout protection"""
@@ -257,7 +296,8 @@ class DuckDBExecutor:
     def connect(self, df: pd.DataFrame, table_name: str = "data") -> bool:
         """Connect to DuckDB with DataFrame"""
         try:
-            self.conn = duckdb.connect()
+            self.close()
+            self.conn = open_sandboxed_connection()
             self.conn.register(table_name, df)
             return True
         except Exception as e:
@@ -294,6 +334,7 @@ class DuckDBExecutor:
             }
             
         except TimeoutError:
+            self.conn.interrupt()
             return {
                 "success": False,
                 "error": "Query timeout",
