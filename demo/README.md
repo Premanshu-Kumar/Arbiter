@@ -1,6 +1,6 @@
 # Public demo
 
-Live at <https://arbiter-demo-beta.vercel.app>, on Vercel's free plan.
+Live at <https://askarbiter.vercel.app>, on Vercel's free plan.
 
 It is the website with a different, smaller backend (`public_app.py`), because anyone can open it:
 
@@ -22,7 +22,7 @@ vercel deploy --prod --cwd demo/dist
 ```
 
 `package_demo.py` copies only the files it lists into `demo/dist`, so `.env` and your data stay on
-your computer. On a new computer, run `vercel link --project arbiter-demo --cwd demo/dist` in between.
+your computer. On a new computer, run `vercel link --project arbiter --cwd demo/dist` in between.
 
 Pushing to GitHub does not update the live site.
 
@@ -36,4 +36,4 @@ python -m uvicorn app:app --port 8020 --app-dir demo/dist
 
 ## Take it offline
 
-Delete the `arbiter-demo` project in the Vercel dashboard, under Settings.
+Delete the `arbiter` project in the Vercel dashboard, under Settings.

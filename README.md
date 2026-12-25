@@ -1,10 +1,26 @@
-# 🤖 Multi-Agent Data Analyst
+# 🤖 Arbiter — Multi-Agent Data Analyst
+
+### 🌐 [Try it live: askarbiter.vercel.app](https://askarbiter.vercel.app)
 
 > **A Jev-powered, local-first AI data analyst that combines fast decision-making with local LLMs to analyze CSV and Excel files.**
 
 Ask questions about your data in plain English. The system automatically profiles the dataset, decides the best analysis strategy, generates SQL or Python using a local LLM, executes it safely, validates the result, creates visualizations, and generates a complete analytical report.
 
 ### **Jev decides. LLMs generate. LangGraph orchestrates.**
+
+[![Arbiter answering "Average quantity by category" with a chart and a table](docs/screenshot.jpg)](https://askarbiter.vercel.app)
+
+## 🚪 Ways to use it
+
+| Where | How to open it | AI model |
+| --- | --- | --- |
+| **Online** | [askarbiter.vercel.app](https://askarbiter.vercel.app) | No, built-in rules for simple questions |
+| **Website on your PC** | Double-click `start_web.bat` ([guide](frontend/README.md)) | Yes, through Ollama |
+| **Inside Excel** | Double-click `start_excel_addin.bat` ([guide](excel_addin_project/SETUP_GUIDE.md)) | Yes, through Ollama |
+| **Streamlit app** | `streamlit run app.py` | Yes, through Ollama |
+
+The online version never saves your file, but please don't use confidential data in it. The other
+three run on your own computer. [Install them first](#-installation).
 
 ---
 
@@ -21,7 +37,7 @@ Ask questions about your data in plain English. The system automatically profile
 * 📝 **AI-generated reports**
 * 🔍 **Validation and confidence checks**
 * 🕸️ **LangGraph multi-agent orchestration**
-* 🖥️ **Interactive Streamlit interface**
+* 🌐 **React website, Excel add-in and Streamlit app**
 * 🔐 **Local-first data processing**
 
 ---
@@ -398,18 +414,12 @@ Workflow branching
 
 Local models through Ollama.
 
-Recommended starting models:
+The default is **Phi-3 Mini**, which is small enough to run without a graphics card. On a stronger
+computer, larger models such as Qwen3-Coder and Qwen3 are an option:
 
-```text
-Qwen3-Coder
-Qwen3
-```
-
-Example configuration:
-
-```python
-CODER_MODEL = "qwen3-coder"
-REASONING_MODEL = "qwen3"
+```env
+CODER_MODEL=qwen3-coder
+REASONING_MODEL=qwen3
 ```
 
 Models can be changed through the project configuration without changing the architecture.
@@ -422,14 +432,18 @@ Models can be changed through the project configuration without changing the arc
 | --------------- | ------------------------- |
 | Decision Engine | **Jev**                   |
 | LLM Runtime     | **Ollama**                |
-| Coding LLM      | **Qwen3-Coder**           |
-| Reasoning LLM   | **Qwen3**                 |
+| Coding LLM      | **Phi-3 Mini** by default |
+| Reasoning LLM   | **Phi-3 Mini** by default |
 | Orchestration   | **LangGraph**             |
 | Data Processing | **Pandas**                |
 | SQL Analytics   | **DuckDB**                |
 | Excel           | **OpenPyXL**              |
 | Visualization   | **Plotly**                |
+| Website         | **React, TypeScript, Vite** |
+| Backend         | **FastAPI**               |
+| Excel add-in    | **Office.js**             |
 | UI              | **Streamlit**             |
+| Hosting         | **Vercel** (online version) |
 | Templates       | **Jinja2**                |
 | Reports         | **Markdown / WeasyPrint** |
 | Testing         | **Pytest**                |
@@ -439,54 +453,32 @@ Models can be changed through the project configuration without changing the arc
 # 📁 Project Structure
 
 ```text
-multi-agent-analyst/
+Arbiter/
 │
-├── app.py
-├── graph.py
+├── app.py                 Streamlit app
+├── graph.py               LangGraph workflow
 ├── state.py
 ├── config.py
+├── question_parser.py     Built-in rules, used without an AI model
 │
-├── agents/
-│   ├── profiler.py
-│   ├── jev_planner.py
-│   ├── sql_agent.py
-│   ├── python_agent.py
-│   ├── viz_agent.py
-│   ├── jev_validator.py
-│   └── report_agent.py
+├── agents/                Planner, SQL, Python, chart, report, ML and spreadsheet agents
+├── decision/              Jev client and validation policies
+├── sandbox/               Safety checks and code execution
+├── prompts/               Prompts for the AI model
+├── eval/                  Benchmark and performance dashboard
 │
-├── decision/
-│   ├── jev_client.py
-│   ├── schemas.py
-│   └── policies.py
+├── backend/               FastAPI backend for the website and Excel add-in
+├── frontend/              Website (React and TypeScript)
+├── excel_addin_project/   Excel add-in
+├── demo/                  Public demo, hosted on Vercel
 │
-├── sandbox/
-│   ├── executor.py
-│   └── safety.py
+├── data/sample.csv        Sample data
+├── tests/                 Regression tests
 │
-├── prompts/
-│   ├── sql.txt
-│   ├── python.txt
-│   └── report.txt
-│
-├── templates/
-│   └── report.html
-│
-├── eval/
-│   ├── questions.json
-│   └── run_eval.py
-│
-├── data/
-│   └── sample.csv
-│
-├── reports/
-│
-├── tests/
-│
+├── start_web.bat          Starts the website
+├── start_excel_addin.bat  Starts the Excel add-in
 ├── requirements.txt
-├── .env.example
-├── .gitignore
-└── README.md
+└── .env.example
 ```
 
 ---
@@ -497,8 +489,9 @@ multi-agent-analyst/
 
 * Python 3.10+
 * Ollama
-* Jev access/configuration
 * Git
+* Node.js, for the website and the Excel add-in
+* A Jev API key (optional: without one, built-in rules make the decisions)
 * 16 GB RAM recommended for larger local models
 
 ---
@@ -506,9 +499,9 @@ multi-agent-analyst/
 ## 1. Clone
 
 ```bash
-git clone https://github.com/<your-username>/multi-agent-analyst.git
+git clone https://github.com/Premanshu-Kumar/Arbiter.git
 
-cd multi-agent-analyst
+cd Arbiter
 ```
 
 ---
@@ -541,14 +534,13 @@ pip install -r requirements.txt
 
 ## 4. Install Local Models
 
-Start Ollama and pull the models configured for the project.
-
-Example:
+Start Ollama and pull the default model:
 
 ```bash
-ollama pull qwen3-coder
-ollama pull qwen3
+ollama pull phi3:mini
 ```
+
+To use other models, pull them and name them in `.env`.
 
 ---
 
@@ -557,13 +549,14 @@ ollama pull qwen3
 Create a `.env` file:
 
 ```env
-JEV_API_KEY=your_jev_key
-JEV_MODEL=your_jev_model
+# Leave the key empty if you have none
+JEV_API_KEY=
+JEV_MODEL=jev-1
 
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 
-CODER_MODEL=qwen3-coder
-REASONING_MODEL=qwen3
+CODER_MODEL=phi3:mini
+REASONING_MODEL=phi3:mini
 ```
 
 ### Never commit `.env`
@@ -585,9 +578,6 @@ streamlit run app.py
 ```
 
 Then upload your dataset and start asking questions.
-
-**Try it online:** <https://arbiter-demo-beta.vercel.app> answers simple questions with built-in
-rules, without the AI model. See [demo/README.md](demo/README.md).
 
 There are two other ways to use it on Windows:
 
@@ -2112,7 +2102,7 @@ Phase 10 will be considered complete when the system can:
 ## Phase 10 Roadmap
 
 * [x] Production frontend
-* [ ] FastAPI backend
+* [x] FastAPI backend
 * [ ] Authentication
 * [ ] Authorization
 * [ ] PostgreSQL
@@ -2129,8 +2119,8 @@ Phase 10 will be considered complete when the system can:
 * [ ] Developer API
 * [ ] CI/CD
 * [ ] Production testing
-* [ ] Cloud deployment
-* [ ] Local deployment
+* [x] Cloud deployment ([online version](https://askarbiter.vercel.app))
+* [x] Local deployment
 * [ ] Hybrid deployment
 * [ ] SaaS capabilities
 
@@ -2227,6 +2217,6 @@ GitHub: **@Premanshu-Kumar**
 
 ### Built With
 
-**Jev · Ollama · Qwen3-Coder · Qwen3 · LangGraph · DuckDB · Pandas · Plotly · Streamlit · Python**
+**Jev · Ollama · Phi-3 Mini · LangGraph · DuckDB · Pandas · Plotly · FastAPI · React · Streamlit · Python**
 
 ⭐ If you find this project useful, consider giving it a star!
