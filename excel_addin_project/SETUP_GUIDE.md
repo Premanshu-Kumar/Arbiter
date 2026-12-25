@@ -1,98 +1,42 @@
-# Excel Add-in Setup Guide
+# Excel add-in setup
 
-## 🎯 **Quick Start - Office 365 Online (Recommended)**
+Ask questions about the open worksheet from a pane inside Excel. Needs desktop Excel
+(2016 or later) on Windows, Python with the packages in `requirements.txt`, and Node.js
+for the first build.
 
-The easiest way to use the Excel Add-in is through Office 365 Online, which supports sideloading.
+## Start
 
-### **Step 1: Go to Excel Online**
-1. Open browser and go to: https://office.live.com/start/Excel
-2. Sign in with your Microsoft account
+Double-click `start_excel_addin.bat` in the project's main folder. It:
 
-### **Step 2: Upload the Add-in**
-1. In Excel Online, go to **Insert → Office Add-ins**
-2. Click **"Upload My Add-in"** or **"Sideload Add-in"**
-3. Browse to: `D:\Projects\Project Multi Agent DA\Multi-Agent-Data-Analyst\excel_addin_project\`
-4. Select: `manifest.xml`
-5. Click **"Upload"**
+1. builds the add-in if it has not been built yet,
+2. registers `manifest.xml` in Excel for your Windows user,
+3. starts the backend on http://localhost:8000, which also serves the add-in's page,
+4. opens Excel.
 
-### **Step 3: Use the Add-in**
-1. The Add-in will appear in the ribbon
-2. Click "Multi-Agent Data Analyst"
-3. Upload your Excel file
-4. Ask questions
-5. View results
+Keep its window open while you use the add-in.
 
----
+## Open the pane
 
-## 🖥️ **Excel Desktop Alternative**
+Open a workbook, then choose **Home > Add-ins** (or **Insert > My Add-ins**) and pick
+**Multi-Agent Data Analyst** under *Developer Add-ins*.
 
-### **Option 1: Trust Center Configuration**
+The first row of the sheet must hold the column names. Type a question such as
+`average Salary by Department` and click **Analyze**. The result goes to a new sheet,
+so your data is not changed.
 
-1. **Open Excel**
-2. **File → Options → Trust Center → Trust Center Settings**
-3. **Trusted Add-in Catalogs**
-4. **Add:** `http://127.0.0.1:3000`
-5. **Check:** "Show in Menu"
-6. **OK → OK**
-
-Then try:
-- **Insert → Add-ins → Get Add-ins → Managed Admin → Multi-Agent Data Analyst**
-
-### **Option 2: Registry Edit (Advanced)**
-
-1. **Open Registry Editor** (regedit)
-2. **Navigate to:** `HKEY_CURRENT_USER\Software\Microsoft\Office\16.0\WEF\Developer`
-3. **Create DWORD:** `AllowSideLoad` = 1
-4. **Restart Excel**
-5. **Insert → Add-ins → Get Add-ins → Upload My Add-in**
-
----
-
-## 🧪 **Test the Add-in UI First**
-
-Before loading in Excel, test the interface in your browser:
-
-1. **Open:** `excel_addin_project/standalone.html` in your browser
-2. **Test the UI** (upload file, ask question)
-3. **Verify the interface works**
-
-This confirms the Add-in UI is functional before loading in Excel.
-
----
-
-## 🔧 **Backend Required**
-
-The Excel Add-in requires the Python backend to be running:
+## Remove
 
 ```powershell
-cd "D:\Projects\Project Multi Agent DA\Multi-Agent-Data-Analyst"
-python app.py
+.\start_excel_addin.bat -Unregister
 ```
 
-The Add-in connects to: `http://localhost:8000/analyze`
+## After changing the code
 
----
+Run `npm run build` in this folder, then close and reopen the pane.
 
-## 📋 **Current Status**
+## If something goes wrong
 
-✅ **Complete:**
-- Excel Add-in project generated
-- React component built
-- TypeScript compiled
-- Bundle created (dist/bundle.js)
-- HTTP server running (port 3000)
-- Manifest configured
-
-⚠️ **Requirements:**
-- Office 365 Online account (recommended)
-- OR Excel 2016+ with sideloading enabled
-- OR Trust Center configuration
-- Python backend running
-
----
-
-## 💡 **Recommendation**
-
-**Use Office 365 Online** - it's the most reliable method for sideloading custom Add-ins during development.
-
-**Alternative:** Use the Streamlit UI at `http://localhost:8501` - it provides the same functionality without Excel integration complexity.
+- **The add-in is not listed:** close every Excel window and run the script again.
+- **The pane is empty or cannot be opened:** check that the script's window is still open
+  and that http://localhost:8000/addin/taskpane.html loads in a browser.
+- **"The backend stopped":** another program is using port 8000, or a Python package is missing.

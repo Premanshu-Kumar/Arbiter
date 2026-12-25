@@ -309,3 +309,11 @@ def test_api_analyze(client, monkeypatch, tmp_path):
     }).json()
     assert body["success"], body
     assert body["results"] == [["Gender", "mean_Age"], ["F", 30.0], ["M", 30.0]]
+
+
+def test_api_serves_addin_and_limits_origins(client):
+    page = client.get("/addin/taskpane.html", headers={"Origin": "https://evil.example"})
+    assert page.status_code == 200 and "dist/bundle.js" in page.text
+    assert "access-control-allow-origin" not in page.headers
+    local = client.get("/", headers={"Origin": "http://localhost:3000"})
+    assert local.headers["access-control-allow-origin"] == "http://localhost:3000"
