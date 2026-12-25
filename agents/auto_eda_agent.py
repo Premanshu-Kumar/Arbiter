@@ -248,10 +248,11 @@ class AutoEDAAgent:
         dt_cols = df.select_dtypes(include=["datetime", "datetimetz"]).columns.tolist()
 
         # Also try to parse object columns that look like dates
-        for col in df.select_dtypes(include="object").columns:
+        text_cols = [c for c in df.columns if pd.api.types.is_string_dtype(df[c])]
+        for col in text_cols:
             sample = df[col].dropna().head(20)
             try:
-                parsed = pd.to_datetime(sample, infer_datetime_format=True, errors="raise")
+                parsed = pd.to_datetime(sample, errors="raise", format="mixed")
                 if len(parsed) > 5:
                     dt_cols.append(col)
             except Exception:
@@ -263,7 +264,7 @@ class AutoEDAAgent:
         analyses = []
         for col in dt_cols:
             try:
-                series = pd.to_datetime(df[col], errors="coerce").dropna()
+                series = pd.to_datetime(df[col], errors="coerce", format="mixed").dropna()
                 if len(series) == 0:
                     continue
                 analyses.append(

@@ -1,8 +1,11 @@
 """
 Python Agent - Generates Python code using local LLM
 """
+import re
 from typing import Dict, Any
 from agents.ollama_client import OllamaClient
+from question_parser import build_python, parse_question, parse_schema
+from sandbox.safety import PythonSafetyValidator
 import config
 
 
@@ -63,129 +66,15 @@ class PythonAgent:
     
     def generate_python_mock(self, question: str, schema: str, plan: Dict[str, Any]) -> Dict[str, Any]:
         """Mock Python generation for testing without Ollama"""
-        # Enhanced rule-based Python generation with real column names
-        question_lower = question.lower()
-        
-        # Extract column names and types from schema
-        columns = []
-        cat_cols = []
-        num_cols = []
-        
-        for line in schema.split("\n"):
-            if "–" in line or "-" in line:
-                line = line.replace("–", "-")
-                parts = line.split("-")
-                if len(parts) >= 1:
-                    col_name = parts[0].strip()
-                    if col_name and not col_name.startswith("Column") and col_name != "Columns" and col_name != "Rows":
-                        columns.append(col_name)
-                        
-                        if "[NUMERIC]" in line.upper():
-                            num_cols.append(col_name)
-                        elif "[CATEGORICAL]" in line.upper():
-                            cat_cols.append(col_name)
-        
-        # Detect mentioned columns
-        sql_keywords = {'average', 'mean', 'sum', 'count', 'max', 'min', 'total', 'top', 'bottom', 'by', 'per', 'each', 'group'}
-        mentioned_columns = []
-        for col in columns:
-            col_lower = col.lower()
-            words = question_lower.split()
-            meaningful_words = [w for w in words if w not in sql_keywords and len(w) >= 3]
-            
-            for word in meaningful_words:
-                if word == col_lower or word in col_lower:
-                    mentioned_columns.append(col)
-                    break
-        
-        mentioned_cat = [col for col in mentioned_columns if col in cat_cols]
-        mentioned_num = [col for col in mentioned_columns if col in num_cols]
-        
-        # Check for grouping pattern
-        has_grouping_keyword = any(word in question_lower for word in ['by', 'per', 'for each', 'group'])
-        has_grouping_pattern = len(mentioned_cat) >= 1 and len(mentioned_num) >= 1
-        
-        # Generate code based on query type
-        if "average" in question_lower or "mean" in question_lower:
-            if has_grouping_keyword or has_grouping_pattern:
-                group_col = mentioned_cat[0] if mentioned_cat else (cat_cols[0] if cat_cols else 'category')
-                agg_col = mentioned_num[0] if mentioned_num else (num_cols[0] if num_cols else 'value')
-                return {
-                    "code": f"result = df.groupby('{group_col}')['{agg_col}'].mean()\nprint(result)",
-                    "code_type": "python",
-                    "method": "Python",
-                    "success": True,
-                    "reasoning": f"Generated Python for average {agg_col} by {group_col}"
-                }
-            elif num_cols:
-                return {
-                    "code": f"result = df['{num_cols[0]}'].mean()\nprint(result)",
-                    "code_type": "python",
-                    "method": "Python",
-                    "success": True,
-                    "reasoning": f"Generated Python for average of {num_cols[0]}"
-                }
-            else:
-                return {
-                    "code": "result = df.groupby('category')['value'].mean()\nprint(result)",
-                    "code_type": "python",
-                    "method": "Python",
-                    "success": True,
-                    "reasoning": "Generated Python for average calculation"
-                }
-        elif "sum" in question_lower or "total" in question_lower:
-            if has_grouping_keyword or has_grouping_pattern:
-                group_col = mentioned_cat[0] if mentioned_cat else (cat_cols[0] if cat_cols else 'category')
-                agg_col = mentioned_num[0] if mentioned_num else (num_cols[0] if num_cols else 'value')
-                return {
-                    "code": f"result = df.groupby('{group_col}')['{agg_col}'].sum()\nprint(result)",
-                    "code_type": "python",
-                    "method": "Python",
-                    "success": True,
-                    "reasoning": f"Generated Python for sum {agg_col} by {group_col}"
-                }
-            elif num_cols:
-                return {
-                    "code": f"result = df['{num_cols[0]}'].sum()\nprint(result)",
-                    "code_type": "python",
-                    "method": "Python",
-                    "success": True,
-                    "reasoning": f"Generated Python for sum of {num_cols[0]}"
-                }
-            else:
-                return {
-                    "code": "result = df.groupby('category')['value'].sum()\nprint(result)",
-                    "code_type": "python",
-                    "method": "Python",
-                    "success": True,
-                    "reasoning": "Generated Python for sum calculation"
-                }
-        elif "count" in question_lower:
-            if cat_cols:
-                return {
-                    "code": f"result = df.groupby('{cat_cols[0]}').size()\nprint(result)",
-                    "code_type": "python",
-                    "method": "Python",
-                    "success": True,
-                    "reasoning": f"Generated Python for count by {cat_cols[0]}"
-                }
-            else:
-                return {
-                    "code": "result = df.groupby('category').size()\nprint(result)",
-                    "code_type": "python",
-                    "method": "Python",
-                    "success": True,
-                    "reasoning": "Generated Python for count calculation"
-                }
-        else:
-            # Default operation - show all data
-            return {
-                "code": "result = df\nprint(result)",
-                "code_type": "python",
-                "method": "Python",
-                "success": True,
-                "reasoning": "Generated default Python code"
-            }
+        numeric, categorical = parse_schema(schema)
+        intent = parse_question(question, numeric, categorical)
+        return {
+            "code": build_python(intent, numeric),
+            "code_type": "python",
+            "method": "Python",
+            "success": True,
+            "reasoning": "Generated Python with rule-based fallback"
+        }
     
     def _build_python_prompt(
         self,
@@ -215,37 +104,25 @@ Important Rules:
 5. Use df[df['column'].condition] for filtering
 6. Use pd.to_datetime() for date operations
 7. Use .resample() for time series analysis
-8. Print the final result using print()
+8. Store the final answer in a variable called 'result' and print it using print()
 9. Keep the code simple and readable
 10. Don't use any external libraries besides pandas and numpy
+11. Use bracket access for columns (df['col']) and don't read or write files
 
 Generate only the Python code, no explanations.
 """
         return prompt
     
     def _clean_python(self, python: str) -> str:
-        """Clean and format the generated Python"""
-        # Remove markdown code blocks if present
+        """Extract the Python code from an LLM response"""
         python = python.strip()
-        if python.startswith("```"):
-            python = python.split("```")[1]
-            if python.startswith("python"):
-                python = python[6:]
-        if python.endswith("```"):
-            python = python[:-3]
+        fenced = re.search(r"```(?:\w+)?\s*\n?(.*?)```", python, re.DOTALL)
+        if fenced:
+            return fenced.group(1).strip()
         
-        # Remove common prefixes
-        python = python.strip()
-        if python.startswith("import") or python.startswith("df"):
-            # Already clean
-            pass
-        elif python.lower().startswith("here is") or python.lower().startswith("the python"):
-            # Remove explanatory text
-            lines = python.split("\n")
-            for i, line in enumerate(lines):
-                if line.strip().startswith("import") or line.strip().startswith("df"):
-                    python = "\n".join(lines[i:])
-                    break
+        # Drop an explanatory first line such as "Here is the code:"
+        if python.lower().startswith(("here is", "here's", "the python")):
+            python = python.partition("\n")[2]
         
         return python.strip()
     
@@ -256,38 +133,7 @@ Generate only the Python code, no explanations.
         Returns:
             (is_valid, error_message)
         """
-        # Blocked imports
-        blocked_imports = [
-            "os", "subprocess", "sys", "socket", "requests", "urllib",
-            "http", "ftplib", "smtplib", "telnetlib", "pickle", "shelve",
-            "eval", "exec", "compile", "__import__"
-        ]
-        
-        python_lower = python.lower()
-        
-        for blocked in blocked_imports:
-            if f"import {blocked}" in python_lower or f"from {blocked}" in python_lower:
-                return False, f"Blocked import detected: {blocked}"
-        
-        # Check for dangerous functions
-        dangerous_functions = ["eval(", "exec(", "compile(", "__import__("]
-        for func in dangerous_functions:
-            if func in python_lower:
-                return False, f"Dangerous function detected: {func}"
-        
-        # Check for file operations
-        file_operations = ["open(", "file(", "write(", "read("]
-        for op in file_operations:
-            if op in python_lower:
-                return False, f"File operation detected: {op}"
-        
-        # Check for network operations
-        network_operations = ["socket.", "requests.", "urllib.", "http."]
-        for op in network_operations:
-            if op in python_lower:
-                return False, f"Network operation detected: {op}"
-        
-        return True, ""
+        return PythonSafetyValidator().validate(python)
     
     def explain_python(self, python: str) -> str:
         """Generate a natural language explanation of the Python code"""
@@ -333,26 +179,19 @@ Provide the corrected code only, no explanations.
         """Suggest relevant pandas libraries/functions based on the question"""
         question_lower = question.lower()
         
-        suggestions = {
-            "aggregation": ["groupby", "agg", "sum", "mean", "count", "std"],
-            "filtering": ["query", "loc", "isin", "between"],
-            "time_series": ["to_datetime", "resample", "dt", "rolling"],
-            "sorting": ["sort_values", "sort_index"],
-            "merging": ["merge", "join", "concat"],
-            "pivoting": ["pivot", "pivot_table", "melt"],
-            "statistics": ["describe", "corr", "cov", "value_counts"]
-        }
+        suggestions = [
+            (["group", "aggregate", "sum", "average"], ["groupby", "agg", "sum", "mean", "count", "std"]),
+            (["filter", "where", "only"], ["query", "loc", "isin", "between"]),
+            (["time", "date", "trend"], ["to_datetime", "resample", "dt", "rolling"]),
+            (["sort", "top", "bottom"], ["sort_values", "sort_index"]),
+            (["join", "merge", "combine"], ["merge", "join", "concat"]),
+            (["pivot", "reshape"], ["pivot", "pivot_table", "melt"]),
+            (["statistic", "correlation", "describe"], ["describe", "corr", "cov", "value_counts"]),
+        ]
         
         relevant = []
-        for category, functions in suggestions.items():
-            if any(keyword in question_lower for keyword in 
-                  ["group", "aggregate", "sum", "average"] if category == "aggregation" or
-                  ["filter", "where", "only"] if category == "filtering" or
-                  ["time", "date", "trend"] if category == "time_series" or
-                  ["sort", "top", "bottom"] if category == "sorting" or
-                  ["join", "merge", "combine"] if category == "merging" or
-                  ["pivot", "reshape"] if category == "pivoting" or
-                  ["statistic", "correlation", "describe"] if category == "statistics"):
+        for keywords, functions in suggestions:
+            if any(keyword in question_lower for keyword in keywords):
                 relevant.extend(functions)
         
         return relevant if relevant else ["head", "describe", "info"]

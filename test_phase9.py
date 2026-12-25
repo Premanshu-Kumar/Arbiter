@@ -172,7 +172,7 @@ def test_forecasting():
     ml_agent = MLAnalyticsAgent()
     
     # Create sample time-series data
-    dates = pd.date_range(start='2023-01-01', periods=12, freq='M')
+    dates = pd.date_range(start='2023-01-01', periods=12, freq='MS')
     values = [100, 110, 105, 120, 130, 125, 140, 150, 145, 160, 170, 165]
     
     df = pd.DataFrame({

@@ -13,8 +13,17 @@ class SQLSafetyValidator:
     BLOCKED_KEYWORDS = {
         'DROP', 'DELETE', 'UPDATE', 'INSERT', 'ALTER', 'CREATE',
         'TRUNCATE', 'GRANT', 'REVOKE', 'ATTACH', 'DETACH', 'EXECUTE',
-        'CALL', 'COPY', 'EXPORT', 'IMPORT'
+        'CALL', 'COPY', 'EXPORT', 'IMPORT', 'INSTALL', 'LOAD', 'PRAGMA'
     }
+    
+    # Table functions that read files or run other queries
+    BLOCKED_FUNCTIONS = re.compile(
+        r'\b(read_\w+|\w+_scan|glob|query|query_table|getenv|sniff_csv)\s*\(',
+        re.IGNORECASE
+    )
+    
+    # String literals and quoted identifiers, whose content is only data
+    QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
     
     # Allowed SQL operations (whitelist approach for safety)
     ALLOWED_KEYWORDS = {
@@ -55,11 +64,9 @@ class SQLSafetyValidator:
         r';\s*\w',  # Multiple statements
         r'/\*',  # Multi-line comments
         r'\*/',  # Multi-line comments
-        r'xp_',  # Extended stored procedures
-        r'sp_',  # System stored procedures
+        r'\bxp_',  # Extended stored procedures
+        r'\bsp_',  # System stored procedures
         r'@@',  # Global variables
-        r'\\x',  # Hex escape
-        r'0x',  # Hex numbers (potentially dangerous)
     ]
     
     def __init__(self):
@@ -78,43 +85,56 @@ class SQLSafetyValidator:
         Returns:
             (is_valid, error_message)
         """
-        sql_upper = sql.upper()
+        # Column names such as "created_at" or text such as 'Drop-off' are data,
+        # so only look at what is left outside the quotes.
+        bare_sql = self.QUOTED.sub("''", sql).strip()
         
-        # Check for blocked keywords
-        for keyword in self.blocked_keywords:
-            if keyword in sql_upper:
+        # FROM 'file.csv' reads a file in DuckDB
+        if re.search(r"\b(FROM|JOIN)\s+'", sql, re.IGNORECASE):
+            return False, "File operation detected: reading from a file path"
+        
+        # Must be a SELECT statement (optionally starting with a CTE)
+        if not re.match(r'\(*\s*(SELECT|WITH)\b', bare_sql, re.IGNORECASE):
+            for keyword in sorted(self.blocked_keywords):
+                if re.match(rf'{keyword}\b', bare_sql, re.IGNORECASE):
+                    return False, f"Blocked SQL keyword detected: {keyword}"
+            return False, "Query must start with SELECT"
+        
+        # Check for blocked keywords. "load" and friends can also be plain
+        # column names, so only a statement position counts for them.
+        for keyword in sorted(self.blocked_keywords):
+            if re.search(rf'(?:^|[;()])\s*{keyword}\b', bare_sql, re.IGNORECASE):
                 return False, f"Blocked SQL keyword detected: {keyword}"
+        
+        blocked = self.BLOCKED_FUNCTIONS.search(bare_sql)
+        if blocked:
+            return False, f"File operation detected: {blocked.group(1)}"
         
         # Check for suspicious patterns
         for pattern in self.suspicious_patterns:
-            if re.search(pattern, sql, re.IGNORECASE):
+            if re.search(pattern, bare_sql, re.IGNORECASE):
                 return False, f"Suspicious pattern detected: {pattern}"
         
-        # Must be a SELECT statement
-        if not sql_upper.strip().startswith('SELECT'):
-            return False, "Query must start with SELECT"
-        
         # Check for multiple statements
-        if ';' in sql and not sql.rstrip().endswith(';'):
+        if ';' in bare_sql.rstrip().rstrip(';'):
             return False, "Multiple SQL statements detected"
-        
-        # Check for shell command injection attempts
-        shell_patterns = [r'\|\s*\w+', r'>&', r'<\s*\w+', r'\$\(']
-        for pattern in shell_patterns:
-            if re.search(pattern, sql):
-                return False, f"Shell injection pattern detected: {pattern}"
         
         return True, ""
     
+    def strip_comments(self, sql: str) -> str:
+        """Remove SQL comments, leaving quoted text untouched"""
+        pattern = re.compile(
+            self.QUOTED.pattern + r"|(--[^\n]*|/\*.*?\*/)", re.DOTALL
+        )
+        return pattern.sub(lambda m: ' ' if m.group(1) else m.group(0), sql).strip()
+    
     def sanitize_query(self, sql: str) -> str:
         """Sanitize SQL query by removing dangerous elements"""
-        # Remove comments
-        sql = re.sub(r'--.*$', '', sql, flags=re.MULTILINE)
-        sql = re.sub(r'/\*.*?\*/', '', sql, flags=re.DOTALL)
+        sql = self.strip_comments(sql)
         
         # Remove multiple statements (keep only first)
-        statements = sql.split(';')
-        sql = statements[0]
+        first = re.match(rf"(?:{self.QUOTED.pattern}|[^;])*", sql, re.DOTALL)
+        sql = first.group(0)
         
         return sql.strip()
     
@@ -125,7 +145,7 @@ class SQLSafetyValidator:
         complexity = {
             "joins": sql_upper.count('JOIN'),
             "subqueries": sql_upper.count('SELECT') - 1,  # Subtract main SELECT
-            "functions": sum(1 for func in self.allowed_functions if func in sql_upper),
+            "functions": sum(1 for func in self.allowed_functions if func.upper() + '(' in sql_upper),
             "where_clauses": sql_upper.count('WHERE'),
             "group_by": 1 if 'GROUP BY' in sql_upper else 0,
             "order_by": 1 if 'ORDER BY' in sql_upper else 0,
@@ -169,12 +189,27 @@ class PythonSafetyValidator:
         'input', 'raw_input', 'reload', 'exit', 'quit'
     }
     
-    # Blocked attributes
+    # Attributes that lead to files, modules or the interpreter. Every name
+    # starting with an underscore is blocked as well.
     BLOCKED_ATTRIBUTES = {
-        '__globals__', '__code__', '__closure__', '__dict__',
-        '__class__', '__bases__', '__subclasses__', '__mro__',
-        '__init__', '__getattribute__', '__setattr__'
+        # modules reachable from pandas / numpy / the standard library
+        'io', 'os', 'sys', 'core', 'util', 'compat', 'api', 'testing', 'lib',
+        'ctypeslib', 'f2py', 'ma', 'modules', 'builtins', 'subprocess',
+        # numpy file access
+        'load', 'save', 'savez', 'savez_compressed', 'loadtxt', 'savetxt',
+        'genfromtxt', 'fromfile', 'tofile', 'memmap', 'fromregex',
+        # pandas file access and string evaluation
+        'ExcelFile', 'ExcelWriter', 'HDFStore', 'eval',
+        'to_csv', 'to_excel', 'to_pickle', 'to_parquet', 'to_feather',
+        'to_hdf', 'to_sql', 'to_stata', 'to_orc', 'to_gbq', 'to_clipboard',
+        'to_xml', 'to_iceberg', 'dump',
+        # frame / code introspection
+        'gi_frame', 'f_globals', 'f_locals', 'f_builtins', 'f_back',
+        'tb_frame', 'cr_frame', 'ag_frame',
     }
+    
+    # These return text by default but write a file when given a path
+    TEXT_EXPORTS = {'to_string', 'to_json', 'to_html', 'to_latex', 'to_markdown'}
     
     # Allowed modules for data analysis
     ALLOWED_MODULES = {
@@ -203,93 +238,87 @@ class PythonSafetyValidator:
         except SyntaxError as e:
             return False, f"Syntax error: {str(e)}"
         
-        # Check for dangerous patterns
         for node in ast.walk(tree):
-            # Check imports
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                if not self._check_import(node):
-                    return False, f"Blocked import detected: {self._get_import_name(node)}"
-            
-            # Check function calls
-            elif isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Name):
-                    if node.func.id in self.blocked_builtins:
-                        return False, f"Blocked function call: {node.func.id}"
-            
-            # Check attribute access
-            elif isinstance(node, ast.Attribute):
-                if node.attr in self.blocked_attributes:
-                    return False, f"Blocked attribute access: {node.attr}"
-            
-            # Check for dangerous operations
-            # Note: ast.Exec was removed in Python 3, eval is checked via function calls
-        
-        # Additional text-based checks
-        text_checks = self._text_based_checks(code)
-        if not text_checks[0]:
-            return text_checks
+            error = self._check_node(node)
+            if error:
+                return False, error
         
         return True, ""
     
-    def _check_import(self, node) -> bool:
-        """Check if import is allowed"""
-        import_name = self._get_import_name(node)
-        
-        if not import_name:
-            return True
-        
-        # Check base module
-        base_module = import_name.split('.')[0]
-        
-        # Block if in blocked list
-        if base_module in self.blocked_imports:
-            return False
-        
-        # Allow if in allowed list
-        if base_module in self.allowed_modules:
-            return True
-        
-        # Block by default (whitelist approach)
-        return False
+    def _is_blocked_attribute(self, name: str) -> bool:
+        return (
+            name.startswith('_')
+            or name.startswith('read_')
+            or name in self.blocked_attributes
+        )
     
-    def _get_import_name(self, node) -> str:
-        """Extract import name from AST node"""
+    def _check_node(self, node: ast.AST) -> str:
+        """Return an error message if the node is not allowed"""
         if isinstance(node, ast.Import):
-            if node.names:
-                return node.names[0].name
+            for alias in node.names:
+                if not self._is_allowed_module(alias.name):
+                    return f"Blocked import detected: {alias.name}"
+        
         elif isinstance(node, ast.ImportFrom):
-            return node.module or ""
+            if node.level or not self._is_allowed_module(node.module or ''):
+                return f"Blocked import detected: {node.module or '.'}"
+            for alias in node.names:
+                if alias.name == '*' or self._is_blocked_attribute(alias.name):
+                    return f"Blocked import detected: {node.module}.{alias.name}"
+        
+        elif isinstance(node, ast.Name):
+            if node.id in self.blocked_builtins:
+                return f"Blocked function call: {node.id}"
+            if node.id.startswith('__'):
+                return f"Blocked attribute access: {node.id}"
+        
+        elif isinstance(node, ast.Attribute):
+            if self._is_blocked_attribute(node.attr):
+                if node.attr.startswith(('read_', 'to_')):
+                    return f"File operation detected: {node.attr}"
+                return f"Blocked attribute access: {node.attr}"
+        
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            method = node.func.attr
+            if method in self.TEXT_EXPORTS and (
+                node.args or any(k.arg in (None, 'buf', 'path_or_buf') for k in node.keywords)
+            ):
+                return f"File operation detected: {method}"
+            if method == 'query' and not self._is_plain_query(node):
+                return "Blocked function call: query with method calls or variables"
+        
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # df.agg("to_csv") calls a method by name; "{0.__class__}" reads attributes
+            if node.value.startswith('__') and node.value.endswith('__') and len(node.value) > 4:
+                return f"Blocked attribute access: {node.value}"
+            if node.value.startswith(('to_', 'read_')) and (
+                node.value in self.blocked_attributes or node.value in self.TEXT_EXPORTS
+            ):
+                return f"File operation detected: {node.value}"
+            if re.search(r'\{[^{}]*\._', node.value):
+                return "Blocked attribute access in format string"
+        
         return ""
     
-    def _text_based_checks(self, code: str) -> Tuple[bool, str]:
-        """Additional text-based safety checks"""
-        code_lower = code.lower()
-        
-        # Check for file operations
-        file_patterns = ['open(', 'file(', '.write(', '.read(']
-        for pattern in file_patterns:
-            if pattern in code_lower:
-                return False, f"File operation detected: {pattern}"
-        
-        # Check for network operations
-        network_patterns = ['socket.', 'requests.', 'urllib.', 'http.']
-        for pattern in network_patterns:
-            if pattern in code_lower:
-                return False, f"Network operation detected: {pattern}"
-        
-        # Check for process operations
-        process_patterns = ['subprocess.', 'os.system', 'os.popen', 'os.spawn']
-        for pattern in process_patterns:
-            if pattern in code_lower:
-                return False, f"Process operation detected: {pattern}"
-        
-        # Check for shell commands
-        shell_patterns = ['! ', '$(', '`', '&&', '||']
-        for pattern in shell_patterns:
-            if pattern in code:
-                return False, f"Shell command pattern detected: {pattern}"
-        
-        return True, ""
+    @staticmethod
+    def _is_plain_query(node: ast.Call) -> bool:
+        """df.query() evaluates its text, so only allow plain comparisons"""
+        if len(node.args) != 1 or any(k.arg is None for k in node.keywords):
+            return False
+        text = node.args[0]
+        if not (isinstance(text, ast.Constant) and isinstance(text.value, str)):
+            return False
+        # Ignore quoted values and `column names`
+        bare = re.sub(r"'[^']*'|\"[^\"]*\"|`[^`]*`", "''", text.value)
+        return not re.search(r'[A-Za-z_]\w*\s*[.(\[]|\)\s*\.|\'\s*\.', re.sub(
+            r'\b(and|or|not|in)\b', ' & ', bare))
+    
+    def _is_allowed_module(self, name: str) -> bool:
+        """Whitelist check, including every part of a dotted path"""
+        base, *rest = name.split('.')
+        return base in self.allowed_modules and not any(
+            self._is_blocked_attribute(part) for part in rest
+        )
     
     def sanitize_code(self, code: str) -> str:
         """Remove dangerous elements from code (basic sanitization)"""

@@ -68,6 +68,8 @@ class OllamaClient:
             if response.status_code == 200:
                 result = response.json()
                 return result.get('response', '')
+            elif response.status_code == 404:
+                raise Exception(f"Model '{model}' is not installed. Run: ollama pull {model}")
             else:
                 raise Exception(f"Ollama API error: {response.status_code}")
                 

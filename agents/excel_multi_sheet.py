@@ -8,6 +8,7 @@ Handles multi-sheet Excel workbook operations including:
 - Result export to Excel sheets
 """
 from typing import Dict, Any, List, Optional, Tuple
+import numpy as np
 import pandas as pd
 import openpyxl
 from openpyxl import Workbook, load_workbook
@@ -165,6 +166,19 @@ class ExcelMultiSheetHandler:
         
         return analysis
     
+    @staticmethod
+    def _cell_value(value: Any) -> Any:
+        """Convert a value to something openpyxl can store"""
+        if isinstance(value, (list, tuple, set, dict, np.ndarray)):
+            return str(value)
+        if pd.isna(value):
+            return None
+        if isinstance(value, np.generic):
+            return value.item()
+        if isinstance(value, pd.Timestamp):
+            return value.tz_localize(None).to_pydatetime()
+        return value
+    
     def export_results_to_excel(
         self,
         results: Dict[str, Any],
@@ -192,9 +206,9 @@ class ExcelMultiSheetHandler:
                 if isinstance(results['result'], pd.DataFrame):
                     ws = wb.create_sheet("Analysis Results")
                     # Write DataFrame to sheet
-                    for r_idx, row in enumerate(results['result'].values, 1):
+                    for r_idx, row in enumerate(results['result'].values, 2):
                         for c_idx, value in enumerate(row, 1):
-                            ws.cell(row=r_idx, column=c_idx, value=value)
+                            ws.cell(row=r_idx, column=c_idx, value=self._cell_value(value))
                     
                     # Add headers
                     for c_idx, col_name in enumerate(results['result'].columns, 1):
@@ -251,13 +265,15 @@ class ExcelMultiSheetHandler:
                 ws.cell(row=row, column=2, value=len(results.get('charts', [])))
                 row += 2
                 
-                # Export charts if available
-                if results.get('charts'):
-                    self.export_charts_to_excel(results['charts'], output_path)
-            
             # Save workbook
             os.makedirs(os.path.dirname(output_path) if os.path.dirname(output_path) else '.', exist_ok=True)
             wb.save(output_path)
+            
+            # Charts are added to the saved workbook. The workflow only lists
+            # chart types here, which carry no data to draw.
+            charts = [c for c in results.get('charts') or [] if isinstance(c, dict)]
+            if charts:
+                self.export_charts_to_excel(charts, output_path)
             
             return {
                 "success": True,
@@ -356,9 +372,9 @@ class ExcelMultiSheetHandler:
             if chart_data.get('data') is not None:
                 if isinstance(chart_data['data'], pd.DataFrame):
                     # Write chart data to sheet
-                    for r_idx, row in enumerate(chart_data['data'].values, 1):
+                    for r_idx, row in enumerate(chart_data['data'].values, 2):
                         for c_idx, value in enumerate(row, 1):
-                            ws.cell(row=r_idx, column=c_idx, value=value)
+                            ws.cell(row=r_idx, column=c_idx, value=self._cell_value(value))
                     
                     # Add headers
                     for c_idx, col_name in enumerate(chart_data['data'].columns, 1):
@@ -382,7 +398,7 @@ class ExcelMultiSheetHandler:
                     data_ref = Reference(ws, min_col=2, min_row=1, 
                                        max_row=len(chart_data['data']) + 1,
                                        max_col=len(chart_data['data'].columns))
-                    cats_ref = Reference(ws, min_col=1, min_row=1, 
+                    cats_ref = Reference(ws, min_col=1, min_row=2, 
                                         max_row=len(chart_data['data']) + 1)
                     
                     excel_chart.add_data(data_ref, titles_from_data=True)

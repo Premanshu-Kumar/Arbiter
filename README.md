@@ -560,7 +560,7 @@ Create a `.env` file:
 JEV_API_KEY=your_jev_key
 JEV_MODEL=your_jev_model
 
-OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_BASE_URL=http://127.0.0.1:11434
 
 CODER_MODEL=qwen3-coder
 REASONING_MODEL=qwen3
@@ -585,6 +585,19 @@ streamlit run app.py
 ```
 
 Then upload your dataset and start asking questions.
+
+Without an installed model the app falls back to rules, which cover aggregations,
+grouping, rankings, simple numeric filters and correlations.
+
+---
+
+## 7. Run the Tests
+
+```bash
+python -m pytest tests test_phase7.py test_phase8.py test_phase9.py
+```
+
+`tests/` needs neither Ollama, Jev nor Docker.
 
 ---
 

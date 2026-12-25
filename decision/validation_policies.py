@@ -60,6 +60,7 @@ class RetryPolicy:
     # Errors that should never be retried (fatal)
     fatal_error_patterns: List[str] = field(default_factory=lambda: [
         "blocked sql keyword",
+        "permission error",
         "blocked import",
         "blocked function call",
         "blocked attribute access",

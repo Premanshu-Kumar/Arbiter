@@ -45,6 +45,12 @@ class VizAgent:
             if chart_type not in self.supported_charts:
                 chart_type = "bar_chart"  # Default fallback
             
+            data = data.rename(columns=str)
+            
+            # One bar per row is unreadable for raw, ungrouped data
+            if chart_type in ("bar_chart", "pie_chart") and len(data) > 50:
+                chart_type = "histogram"
+            
             chart_func = self.supported_charts[chart_type]
             fig = chart_func(data, plan, question)
             
@@ -269,7 +275,7 @@ class VizAgent:
     def _find_date_column(self, data: pd.DataFrame) -> str:
         """Find a date/time column in the DataFrame"""
         for col in data.columns:
-            if data[col].dtype == 'datetime64[ns]' or 'date' in col.lower() or 'time' in col.lower():
+            if pd.api.types.is_datetime64_any_dtype(data[col]) or 'date' in col.lower() or 'time' in col.lower():
                 return col
         return None
     

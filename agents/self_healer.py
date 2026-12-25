@@ -8,8 +8,10 @@ When generated SQL or Python fails execution, this agent:
 3. Asks the LLM to produce a corrected version
 4. Validates the corrected code for safety before returning it
 """
+import re
 from typing import Dict, Any, Optional, List
 from agents.ollama_client import OllamaClient
+from question_parser import parse_schema, quote_identifier
 from agents.sql_agent import SQLAgent
 from agents.python_agent import PythonAgent
 from sandbox.safety import SQLSafetyValidator, PythonSafetyValidator
@@ -205,26 +207,27 @@ class SelfHealer:
         
         # Fix: table name wrong
         if "table" in error_lower and "not found" in error_lower:
-            import re
             # Replace any FROM <name> with FROM data
             fixed = re.sub(
-                r'FROM\s+\w+', 'FROM data', code, flags=re.IGNORECASE
+                r'FROM\s+(?:"[^"]+"|\w+)', 'FROM data', code, flags=re.IGNORECASE
             )
             if fixed != code:
                 return fixed
         
-        # Fix: column name with spaces / special chars (DuckDB needs quotes)
-        if "column" in error_lower and "does not exist" in error_lower:
-            # Extract the problematic column from the error
-            import re
-            match = re.search(r'column\s+"?([^"]+)"?\s+does not exist', error, re.IGNORECASE)
-            if match:
-                bad_col = match.group(1)
-                # Try to find a close match in the schema
-                schema_cols = self._extract_columns_from_schema(schema)
-                for sc in schema_cols:
-                    if sc.lower() == bad_col.lower() and sc != bad_col:
-                        return code.replace(bad_col, sc)
+        # Fix: column written differently from the schema, e.g. unit_price
+        # instead of "Unit Price"
+        match = re.search(
+            r'(?:referenced column|column)\s+"?([^"]+?)"?\s+(?:not found|does not exist)',
+            error, re.IGNORECASE,
+        )
+        if match:
+            bad_col = match.group(1)
+            actual = self._match_column(bad_col, schema)
+            if actual:
+                return re.sub(
+                    rf'"{re.escape(bad_col)}"|(?<![\w"]){re.escape(bad_col)}(?![\w"])',
+                    lambda _: quote_identifier(actual), code,
+                )
         
         # Fix: missing LIMIT (timeout hint)
         if "timeout" in error_lower and "LIMIT" not in code_upper:
@@ -241,16 +244,14 @@ class SelfHealer:
         
         # Fix: KeyError for column name
         if "keyerror" in error_lower:
-            import re
-            match = re.search(r"keyerror:?\s*['\"]?([^'\"]+)['\"]?", error, re.IGNORECASE)
+            match = re.search(r"keyerror:?\s*[\\'\"]*([^\\'\"]+)", error, re.IGNORECASE)
             if match:
                 bad_col = match.group(1).strip()
-                schema_cols = self._extract_columns_from_schema(schema)
-                for sc in schema_cols:
-                    if sc.lower() == bad_col.lower() and sc != bad_col:
-                        return code.replace(f"'{bad_col}'", f"'{sc}'").replace(
-                            f'"{bad_col}"', f'"{sc}"'
-                        )
+                actual = self._match_column(bad_col, schema)
+                if actual:
+                    return code.replace(f"'{bad_col}'", repr(actual)).replace(
+                        f'"{bad_col}"', repr(actual)
+                    )
         
         # Fix: NameError for 'result' — add print
         if "nameerror" in error_lower and "result" in error_lower:
@@ -267,7 +268,6 @@ class SelfHealer:
     
     def _add_group_by(self, sql: str) -> str:
         """Try to add a GROUP BY clause to SQL with aggregates."""
-        import re
         # Extract SELECT columns
         select_match = re.search(
             r'SELECT\s+(.*?)\s+FROM',
@@ -433,11 +433,17 @@ Return ONLY the corrected Python code, no explanations."""
     @staticmethod
     def _extract_columns_from_schema(schema: str) -> List[str]:
         """Extract column names from a schema string."""
-        columns = []
-        for line in schema.split("\n"):
-            line = line.strip()
-            if line.startswith("- ") and "(" in line:
-                col_name = line[2:].split("(")[0].strip()
-                if col_name:
-                    columns.append(col_name)
+        numeric, categorical = parse_schema(schema)
+        columns = numeric + categorical
         return columns
+    
+    @classmethod
+    def _match_column(cls, name: str, schema: str) -> Optional[str]:
+        """Find the schema column that matches name except for case and separators."""
+        def key(text: str) -> str:
+            return re.sub(r"[\W_]+", "", text).lower()
+        
+        for column in cls._extract_columns_from_schema(schema):
+            if key(column) == key(name) and column != name:
+                return column
+        return None

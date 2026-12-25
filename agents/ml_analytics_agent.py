@@ -11,6 +11,7 @@ Advanced analytics and machine learning agent for:
 - Feature engineering
 - Model validation
 """
+import re
 from typing import Dict, Any, List, Optional, Tuple
 import pandas as pd
 import numpy as np
@@ -28,6 +29,7 @@ from sklearn.ensemble import IsolationForest
 from sklearn.neighbors import LocalOutlierFactor
 from scipy import stats
 import warnings
+from question_parser import find_columns, split_columns
 warnings.filterwarnings('ignore')
 
 
@@ -160,15 +162,18 @@ class MLAnalyticsAgent:
         
         # Handle missing values
         for col in df_engineered.columns:
-            if df_engineered[col].dtype in ['int64', 'float64']:
-                df_engineered[col].fillna(df_engineered[col].median(), inplace=True)
+            series = df_engineered[col]
+            if pd.api.types.is_datetime64_any_dtype(series):
+                df_engineered[col] = series.ffill().bfill().map(pd.Timestamp.toordinal)
+            elif pd.api.types.is_numeric_dtype(series):
+                df_engineered[col] = series.fillna(series.median())
             else:
-                df_engineered[col].fillna(df_engineered[col].mode()[0] if not df_engineered[col].mode().empty else 'unknown', inplace=True)
-        
-        # Encode categorical variables
-        categorical_cols = df_engineered.select_dtypes(include=['object']).columns
-        for col in categorical_cols:
-            df_engineered[col] = self.label_encoder.fit_transform(df_engineered[col].astype(str))
+                # Encode categorical variables
+                mode = series.mode()
+                filled = series.astype(object).where(
+                    series.notna(), mode[0] if not mode.empty else 'unknown'
+                )
+                df_engineered[col] = self.label_encoder.fit_transform(filled.astype(str))
         
         # Create interaction features for regression/classification
         if task in ['regression', 'classification']:
@@ -389,7 +394,7 @@ class MLAnalyticsAgent:
             
             # Auto-detect number of clusters if not specified
             if n_clusters is None and method == "kmeans":
-                n_clusters = min(5, len(df) // 10)  # Default to 5 or 10% of data
+                n_clusters = max(2, min(5, len(df) // 10))  # Default to 5 or 10% of data
             
             # Perform clustering
             if method == "kmeans":
@@ -539,24 +544,30 @@ class MLAnalyticsAgent:
             Forecasting results
         """
         try:
-            # Simple moving average forecast (baseline)
+            if not pd.api.types.is_numeric_dtype(df[target_column]):
+                raise ValueError(f"Column '{target_column}' is not numeric")
+            
             if time_column and time_column in df.columns:
-                df_sorted = df.sort_values(time_column)
+                order = df[time_column]
+                if not pd.api.types.is_numeric_dtype(order):
+                    order = pd.to_datetime(order, errors='coerce', format='mixed')
+                y = df[target_column].groupby(order).sum(min_count=1).sort_index()
             else:
-                df_sorted = df.copy()
+                y = df[target_column]
+            y = y.dropna().to_numpy(dtype=float)
+            if len(y) == 0:
+                raise ValueError(f"Column '{target_column}' has no values to forecast")
             
-            y = df_sorted[target_column].values
-            
-            # Simple forecast using last values
-            last_values = y[-periods:] if len(y) >= periods else y
-            forecast = np.mean(last_values) + np.random.normal(0, np.std(y) * 0.1, periods)
-            
-            # Trend (simple linear)
+            # Linear trend fitted to all points, continued from the end
             if len(y) >= 2:
-                trend = (y[-1] - y[0]) / len(y)
-                forecast_trend = [y[-1] + trend * (i + 1) for i in range(periods)]
+                trend, intercept = np.polyfit(np.arange(len(y)), y, 1)
+                trend = float(trend)
+                forecast_trend = [
+                    float(intercept + trend * (len(y) + i)) for i in range(periods)
+                ]
             else:
-                forecast_trend = forecast
+                trend = 0.0
+                forecast_trend = [float(y[-1])] * periods
             
             return {
                 "success": True,
@@ -565,12 +576,12 @@ class MLAnalyticsAgent:
                 "periods": periods,
                 "forecast": forecast_trend,
                 "historical": y.tolist(),
-                "trend": trend if len(y) >= 2 else 0,
+                "trend": trend,
                 "insights": [
                     f"Forecast for next {periods} periods",
                     f"Last value: {y[-1]:.2f}",
                     f"Average forecast: {np.mean(forecast_trend):.2f}",
-                    f"Trend: {trend if len(y) >= 2 else 0:.2f} per period"
+                    f"Trend: {trend:.2f} per period"
                 ]
             }
             
@@ -716,6 +727,20 @@ class MLAnalyticsAgent:
     #  Automated ML Pipeline
     # ==================================================================
     
+    @staticmethod
+    def _find_time_column(df: pd.DataFrame) -> Optional[str]:
+        """Find the column that orders the data in time"""
+        for col in df.columns:
+            if pd.api.types.is_datetime64_any_dtype(df[col]):
+                return col
+        for col in df.columns:
+            if set(re.split(r"[\W_]+", str(col).lower())) & {"date", "month", "year", "day", "timestamp"}:
+                if pd.api.types.is_numeric_dtype(df[col]):
+                    return col
+                if pd.to_datetime(df[col], errors='coerce', format='mixed').notna().mean() > 0.8:
+                    return col
+        return None
+    
     def run_auto_ml(
         self,
         question: str,
@@ -746,15 +771,23 @@ class MLAnalyticsAgent:
         
         # Auto-detect target column if not provided
         if target_column is None and task in ['regression', 'classification', 'forecasting']:
-            # Try to detect target from question
-            for col in df.columns:
-                if col.lower() in question.lower():
-                    target_column = col
-                    break
+            numeric, categorical = split_columns(df)
+            mentioned = find_columns(question, list(df.columns))
+            if task == 'classification':
+                preferred = categorical or numeric
+            else:
+                preferred = numeric
+            if not preferred:
+                return {
+                    "success": False,
+                    "error": f"No suitable target column for {task}",
+                    "message": "The dataset has no numeric column to predict"
+                }
             
-            if target_column is None:
-                # Use last column as default
-                target_column = df.columns[-1]
+            target_column = next(
+                (c for c in mentioned if c in preferred),
+                mentioned[0] if mentioned and task == 'classification' else preferred[-1]
+            )
         
         # Run appropriate analysis
         if task == 'regression':
@@ -766,7 +799,7 @@ class MLAnalyticsAgent:
         elif task == 'anomaly_detection':
             return self.detect_anomalies(df)
         elif task == 'forecasting':
-            return self.perform_forecasting(df, target_column)
+            return self.perform_forecasting(df, target_column, self._find_time_column(df))
         elif task == 'correlation_analysis':
             return self.analyze_correlations(df)
         elif task == 'statistical_analysis':

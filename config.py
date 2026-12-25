@@ -2,16 +2,24 @@
 Configuration settings for Multi-Agent Data Analyst
 """
 import os
+import sys
 from dotenv import load_dotenv
 
 load_dotenv()
 
+# Progress messages contain emoji, which crash on Windows when output is piped
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(errors="replace")
+
 # Jev Configuration
 JEV_API_KEY = os.getenv("JEV_API_KEY", "")
 JEV_MODEL = os.getenv("JEV_MODEL", "jev-1")
+# Questions and column names are sent here when JEV_API_KEY is set
+JEV_BASE_URL = os.getenv("JEV_BASE_URL", "https://api.jev.ai/v1")
 
 # Ollama Configuration
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 
 # Model Configuration
 CODER_MODEL = os.getenv("CODER_MODEL", "phi3:mini")
