@@ -24,6 +24,8 @@ class OllamaClient:
     
     def list_models(self) -> list:
         """List available models"""
+        if config.PUBLIC_DEMO:
+            return []
         try:
             response = requests.get(f"{self.base_url}/api/tags", timeout=5)
             if response.status_code == 200:
@@ -43,6 +45,8 @@ class OllamaClient:
         max_tokens: int = 2000
     ) -> str:
         """Generate text using Ollama"""
+        if config.PUBLIC_DEMO:
+            raise Exception("The public demo has no AI model")
         model = model or config.CODER_MODEL
         
         payload = {
